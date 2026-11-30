@@ -57,10 +57,10 @@ def test_summary_has_aggregates_units_period_and_no_data(client):
     }
     speed = by_name["Speed"]
     assert (speed["min"], speed["max"], speed["unit"]) == (0.0, 60.0, "км/ч")
-    # Давление масла не приходило — «нет данных»; обороты весь период 0 — отдельно, не как «нет данных».
+    # Давление масла не приходило — «нет данных»; обороты и объём слива весь период 0 — отдельно, не как «нет данных».
     assert "Rotation" not in by_name and "PressureOIL" not in by_name
     assert s["noDataParameters"] == ["Давление масла"]
-    assert s["allZeroParameters"] == ["Обороты"]
+    assert s["allZeroParameters"] == ["Объём слива", "Обороты"]
 
 
 def test_summary_size_does_not_depend_on_period(client):
