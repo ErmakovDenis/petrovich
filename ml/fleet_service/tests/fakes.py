@@ -23,7 +23,7 @@ AutoGRAPH `/autograph/ServiceJSON/`:
 - `EnumDevices` — `valid-token`: veh-1, veh-2 и veh-3 (Allowed=false); `other-token`: только veh-1;
   `foreign-token` (другая схема): veh-2 — та же машина в чужой схеме.
 - `EnumParameters`, `GetTripTables` — детерминированные данные (точка в минуту): у veh-1 топливо 250 л, у veh-2 —
-  180 л и перегрев с 30-й по 39-ю минуту каждого часа; обороты всегда 0, давление масла не приходит вовсе.
+  180 л и слив 42,5 л с 30-й по 39-ю минуту каждого часа; обороты всегда 0, давление масла не приходит вовсе.
 
 SMTP — `FakeSmtp`: принимает письма в память (`messages`), AUTH PLAIN/LOGIN с паролем `smtp-pass`; адреса из
 `reject` получают 550 на RCPT, `fail_data` — 451 на DATA, `drop_after_data` — связь рвётся после текста письма. В контейнере smoke.sh запускается вместе с приложением,
@@ -69,6 +69,8 @@ NO_DATA_REPLY = "Данных о парке у меня пока нет: инс�
 
 FUEL = {"veh-1": 250.0, "veh-2": 180.0}
 OVERHEAT = {"veh-2"}
+# Почасовой слив, который находят fallback-правила (kind fuel_drain, CRITICAL): с 30-й по 39-ю минуту часа.
+DRAIN = {"veh-2"}
 
 # Учётные записи для входа стенда по сохранённому паролю: логин → чьи права получает выданный токен.
 LOGIN_PASSWORD = "fake-password"
@@ -121,6 +123,7 @@ DEVICES = {
 
 PARAMETERS = [
     {"Name": "TankMainFuelLevel", "Caption": "Уровень", "Unit": "л", "ReturnType": 4},
+    {"Name": "TankMainFuelDnVol", "Caption": "Объём слива", "Unit": "л", "ReturnType": 4},
     {"Name": "Speed", "Caption": "Текущая", "Unit": "км/ч", "ReturnType": 4},
     {"Name": "Power", "Caption": "Питание", "ReturnType": 0},
     {"Name": "DIgnition", "Caption": "Зажигание", "ReturnType": 0},
@@ -141,11 +144,13 @@ def trip_tables(vehicle_id: str, sd: datetime, ed: datetime, names: list[str]) -
         t += timedelta(minutes=1)
     series = {
         "TankMainFuelLevel": [FUEL.get(vehicle_id, 100.0)] * len(times),
+        # У veh-2 каждый час с 30-й по 39-ю минуту слив 42,5 л — правило fuel_drain (CRITICAL).
+        "TankMainFuelDnVol": [42.5 if vehicle_id in DRAIN and 30 <= t.minute < 40 else 0.0 for t in times],
         "Speed": [60 if t.minute % 10 < 5 else 0 for t in times],
         "Power": [1] * len(times),
         "DIgnition": [True] * len(times),
         "Rotation": [0] * len(times),
-        # У veh-2 каждый час с 30-й по 39-ю минуту перегрев 108 °C — правило overheat (CRITICAL).
+        # Температура ОЖ выглядит реалистично, но пороговых правил больше нет: аномалии даёт только лента API.
         "TemperatureCOOL": [108.0 if vehicle_id in OVERHEAT and 30 <= t.minute < 40 else 85.0 for t in times],
     }
     values = [{"Name": n, "Values": series[n]} for n in names if n in series]
@@ -541,6 +546,7 @@ def create_fakes() -> FastAPI:
     app.state.analytics_requests = []
     app.state.petrovich_ai = "empty"
     app.state.petrovich_ai_events = []
+    app.state.petrovich_ai_sessions = set()
     app.state.trip_tables_down = set()
     app.state.expired = set()
     app.state.issued = {}
@@ -586,13 +592,30 @@ def create_fakes() -> FastAPI:
             })
         return JSONResponse({"ready": True, "modelVersion": app.state.analytics_version, "anomalies": anomalies})
 
+    @app.post("/petrovich/api/v1/auth/login")
+    async def petrovich_ai_login(request: Request) -> JSONResponse:
+        """Как вход «Petrovich AI» по контракту: логин/пароль → cookie-сессия petrovich_session (30 дней)."""
+        app.state.calls["ai_login"] += 1
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        if body.get("username") != FAKE_AI_USER or body.get("password") != FAKE_AI_PASSWORD:
+            return JSONResponse({"detail": "Неверный логин или пароль."}, status_code=401)
+        session = f"fake-session-{len(app.state.petrovich_ai_sessions) + 1}"
+        app.state.petrovich_ai_sessions.add(session)
+        response = JSONResponse({"username": FAKE_AI_USER, "full_name": "Подставной пользователь AI",
+                                 "role": "admin"})
+        response.set_cookie("petrovich_session", session, max_age=30 * 24 * 3600, httponly=True)
+        return response
+
     @app.get("/petrovich/api/v1/anomaly-events")
     async def petrovich_ai_events(request: Request) -> JSONResponse:
-        """Как лента «Petrovich AI»: HTTP Basic (FS_PETROVICH_AI_USER/PASSWORD стенда), страницы limit/offset."""
+        """Как лента «Petrovich AI» по контракту: cookie-сессия от /auth/login, страницы limit/offset."""
         app.state.calls["ai_events"] += 1
-        expected = "Basic " + base64.b64encode(f"{FAKE_AI_USER}:{FAKE_AI_PASSWORD}".encode()).decode()
-        if request.headers.get("authorization") != expected:
-            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        session = request.cookies.get("petrovich_session")
+        if not session or session not in app.state.petrovich_ai_sessions:
+            return JSONResponse({"detail": "Требуется аутентификация."}, status_code=401)
         mode = app.state.petrovich_ai
         if mode == "down":
             return JSONResponse({"detail": "Internal Server Error"}, status_code=500)

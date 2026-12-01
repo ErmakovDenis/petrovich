@@ -18,7 +18,8 @@ BOT = {"Authorization": f"Bearer {BOT_TOKEN}"}
 CHAT = "1001"
 DEVICE = "device-aaaaaaaaaaaa"
 SCAN_UTC = datetime(2026, 9, 16, 4, 0)
-OVERHEAT = "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T01:30Z"
+# Аномалия fallback-правил на подставных данных AutoGRAPH: почасовой слив 42,5 л у veh-2.
+RULE_DRAIN = "rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T01:30Z"
 # Хранилище строит канонический id из источника, типа, машины, параметра и времени (store/repository.py):
 # сырой id ленты (27913) в нём не сохраняется, повторные проверки дедуплицируются по каноническому.
 DRAIN = "api|fuel_drain|veh-1|fuel_drain|2026-09-16T01:10Z"
@@ -70,8 +71,8 @@ def test_scan_uses_feed_events(fakes, make_client):
         towing = by_vehicle["veh-2"]["anomalies"][0]
         assert towing["id"] == TOWING and towing["severity"] == "WARNING"
         assert towing["eventTime"] == "2026-09-16T07:20" and towing["vehicleId"] == "veh-2"
-        # Машина ленты, которой нет в схеме, пропущена; перегрева veh-2 из AutoGRAPH нет — правила не участвовали.
-        assert "api|fuel_drain|27915" not in all_ids(data) and OVERHEAT not in all_ids(data)
+        # Машина ленты, которой нет в схеме, пропущена; слива veh-2 из AutoGRAPH в выдаче нет — правила не участвовали.
+        assert "api|fuel_drain|27915" not in all_ids(data) and RULE_DRAIN not in all_ids(data)
         assert data["feedSource"] == "api" and data["apiUpdatedAt"] is not None
         listed = listing(client)
         assert listed["feedSource"] == "api"
@@ -92,6 +93,18 @@ def test_feed_events_saved_and_deduplicated(fakes, make_client):
         assert again["veh-1"]["newIds"] == [] and again["veh-1"]["anomalies"][0]["id"] == DRAIN
 
 
+def test_session_expiry_relogs_in_once(fakes, make_client):
+    """Сессия cookie живёт в клиенте между проверками; отозванная (401) — повторный вход и тот же забор ленты."""
+    feed_on(fakes)
+    with make_client(settings()) as client:
+        scan(client)
+        assert fakes.state.calls["ai_login"] == 1 and fakes.state.calls["ai_events"] == 1
+        fakes.state.petrovich_ai_sessions.clear()
+        data = scan(client)
+        assert {DRAIN, TOWING} <= all_ids(data)
+        assert fakes.state.calls["ai_login"] == 2
+
+
 def test_scan_serves_api_cache_when_feed_down(fakes, make_client):
     feed_on(fakes)
     with make_client(settings()) as client:
@@ -100,7 +113,7 @@ def test_scan_serves_api_cache_when_feed_down(fakes, make_client):
         fakes.state.petrovich_ai = "down"
         down = scan(client)
         ids = all_ids(down)
-        assert DRAIN in ids and TOWING in ids and OVERHEAT not in ids
+        assert DRAIN in ids and TOWING in ids and RULE_DRAIN not in ids
         assert down["feedSource"] == "api_cache" and down["apiUpdatedAt"] == api_at
         listed = listing(client)
         assert listed["feedSource"] == "api_cache" and listed["apiUpdatedAt"] == api_at
@@ -118,11 +131,11 @@ def test_scan_falls_back_to_rules_when_feed_down_and_allowed(fakes, make_client)
         fakes.state.petrovich_ai = "down"
         down = scan(client, fallback_rules=True)
         ids = all_ids(down)
-        assert OVERHEAT in ids and not any(i.startswith("api|") for i in ids)
+        assert RULE_DRAIN in ids and not any(i.startswith("api|") for i in ids)
         assert down["feedSource"] == "rules"
         listed = listing(client)
         assert listed["feedSource"] == "rules"
-        assert OVERHEAT in {a["id"] for a in listed["items"]}
+        assert RULE_DRAIN in {a["id"] for a in listed["items"]}
         assert not any(a["id"].startswith("api|") for a in listed["items"])
 
 
@@ -133,7 +146,7 @@ def test_feed_rejects_credentials_and_uses_cache_or_empty(make_client):
         assert all_ids(data) == set()
         # С тумблером правил — обычный путь стенда.
         ids = all_ids(scan(client, fallback_rules=True))
-        assert OVERHEAT in ids and not any(i.startswith("api|") for i in ids)
+        assert RULE_DRAIN in ids and not any(i.startswith("api|") for i in ids)
 
 
 def test_feed_disabled_keeps_rules_path(fakes, make_client):
@@ -141,7 +154,7 @@ def test_feed_disabled_keeps_rules_path(fakes, make_client):
     feed_on(fakes)
     with make_client(test_settings()) as client:
         ids = all_ids(scan(client))
-        assert OVERHEAT in ids and not any(i.startswith("api|") for i in ids)
+        assert RULE_DRAIN in ids and not any(i.startswith("api|") for i in ids)
         assert fakes.state.calls["ai_events"] == 0
 
 
@@ -218,9 +231,9 @@ def test_bot_uses_rules_when_feed_down_and_fallback_was_on(fakes, make_client):
         background_scan(client)
         notices = outbox(client)["notices"]
         assert {n["anomaly"]["id"] for n in notices} == {
-            "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T01:30Z",
-            "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T02:30Z",
-            "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T03:30Z",
+            "rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T01:30Z",
+            "rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T02:30Z",
+            "rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T03:30Z",
         }
 
 
@@ -253,12 +266,12 @@ def test_app_and_bot_share_feed_scope(fakes, make_client):
         scan(client, fallback_rules=True)
         fakes.state.petrovich_ai = "down"
         scan(client, fallback_rules=True)
-        assert OVERHEAT in {a["id"] for a in listing(client)["items"]}
+        assert RULE_DRAIN in {a["id"] for a in listing(client)["items"]}
         # API снова отвечает — источник снова api, rule| скрыты и у клиента, и у бота.
         fakes.state.petrovich_ai = "ok"
         scan(client)
         listed = {a["id"] for a in listing(client)["items"]}
-        assert DRAIN in listed and TOWING in listed and OVERHEAT not in listed
+        assert DRAIN in listed and TOWING in listed and RULE_DRAIN not in listed
         assert listing(client)["feedSource"] == "api"
         # Outbox не должен утащить старые rule|, оставшиеся в базе.
         background_scan(client)

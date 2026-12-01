@@ -26,7 +26,7 @@ DEVICE_A = "device-aaaaaaaaaaaa"
 DEVICE_B = "device-bbbbbbbbbbbb"
 DEVICE_C = "device-cccccccccccc"
 OFFSET = 300
-# 16.09.2026 09:00 по местному времени пользователя (UTC+5): окно 3 ч — 06:00–09:00, перегрев veh-2 в 06:30,
+# 16.09.2026 09:00 по местному времени пользователя (UTC+5): окно 3 ч — 06:00–09:00, слив у veh-2 в 06:30,
 # 07:30 и 08:30.
 NOW_UTC = datetime(2026, 9, 16, 4, 0)
 OTHER = {"Authorization": f"Bearer {OTHER_TOKEN}", "X-Schema-Id": SCHEMA_ID}
@@ -304,7 +304,7 @@ def test_interval_and_window_come_from_settings(make_client):
         s = grant(c)
         assert s["intervalMinutes"] == 5 and s["windowHours"] == 6
         [r] = run(c)
-        # 03:00–09:00: перегрев в 03:30 … 08:30.
+        # 03:00–09:00: слив в 03:30 … 08:30.
         assert r.new == 6
 
 

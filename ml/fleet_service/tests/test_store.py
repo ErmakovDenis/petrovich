@@ -23,7 +23,7 @@ from .fakes import FOREIGN_TOKEN, OTHER_TOKEN, SCHEMA_ID
 OFFSET = 300
 OTHER = {"Authorization": f"Bearer {OTHER_TOKEN}", "X-Schema-Id": SCHEMA_ID}
 FOREIGN = {"Authorization": f"Bearer {FOREIGN_TOKEN}", "X-Schema-Id": "schema-2"}
-OVERHEAT_0630 = "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T01:30Z"
+DRAIN_0630 = "rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T01:30Z"
 
 
 def scan(client, from_: str, to: str, vehicles: list[str] | None = ("veh-2",), headers=AUTH, offset=OFFSET) -> dict:
@@ -54,7 +54,7 @@ def test_same_event_gets_one_id_across_windows_and_times(make_client):
     with make_client() as client:
         first = scan(client, "2026-09-16T06:00:00", "2026-09-16T12:00:00")
         ids = {a["id"] for a in first["results"][0]["anomalies"]}
-        assert len(ids) == 6 and OVERHEAT_0630 in ids
+        assert len(ids) == 6 and DRAIN_0630 in ids
         assert set(first["results"][0]["newIds"]) == ids
 
         again = [
@@ -73,18 +73,18 @@ def test_same_event_gets_one_id_across_windows_and_times(make_client):
     assert stored["total"] == 24
     assert len({a["eventTime"] for a in stored["items"]}) == 24
     assert all(a["eventTime"].endswith(":30") for a in stored["items"])
-    first_item = next(a for a in stored["items"] if a["id"] == OVERHEAT_0630)
+    first_item = next(a for a in stored["items"] if a["id"] == DRAIN_0630)
     assert first_item["eventTime"] == "2026-09-16T06:30" and first_item["episodeEnd"] == "2026-09-16T06:39"
 
 
 def test_episode_cut_by_window_start_merges_with_stored_one(make_client):
-    """Окно началось посреди перегрева 06:30–06:39: продолжение не создаёт новую аномалию."""
+    """Окно началось посреди эпизода слива 06:30–06:39: продолжение не создаёт новую аномалию."""
     with make_client() as client:
         scan(client, "2026-09-16T06:00:00", "2026-09-16T07:00:00")
         cut = scan(client, "2026-09-16T06:35:00", "2026-09-16T08:00:00")["results"][0]
         stored = listing(client, vehicleId="veh-2")
-    assert OVERHEAT_0630 in {a["id"] for a in cut["anomalies"]}
-    assert cut["newIds"] == ["rule|overheat|veh-2|TemperatureCOOL|2026-09-16T02:30Z"]
+    assert DRAIN_0630 in {a["id"] for a in cut["anomalies"]}
+    assert cut["newIds"] == ["rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T02:30Z"]
     assert stored["total"] == 2
 
 
@@ -93,7 +93,7 @@ def test_cut_episode_seen_first_keeps_its_id_and_moves_start_earlier(make_client
         cut = scan(client, "2026-09-16T06:35:00", "2026-09-16T07:00:00")["results"][0]
         full = scan(client, "2026-09-16T06:00:00", "2026-09-16T07:00:00")["results"][0]
         stored = listing(client, vehicleId="veh-2")
-    cut_id = "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T01:35Z"
+    cut_id = "rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T01:35Z"
     assert [a["id"] for a in cut["anomalies"]] == [cut_id]
     assert full["newIds"] == [] and [a["id"] for a in full["anomalies"]] == [cut_id]
     assert stored["total"] == 1 and stored["items"][0]["eventTime"] == "2026-09-16T06:30"
@@ -204,39 +204,39 @@ def test_user_sees_and_changes_only_own_schema_and_vehicles(make_client):
         assert listing(client)["total"] == 2
         # other-token: та же схема, но только veh-1 — аномалий veh-2 не видит и не меняет.
         assert listing(client, headers=OTHER)["total"] == 0
-        assert resolve(client, OVERHEAT_0630, "CONFIRMED", headers=OTHER).status_code == 404
+        assert resolve(client, DRAIN_0630, "CONFIRMED", headers=OTHER).status_code == 404
         # foreign-token: другая схема, где есть та же машина veh-2, — хранилище схемы-1 ему не видно.
         assert listing(client, headers=FOREIGN)["total"] == 0
-        assert resolve(client, OVERHEAT_0630, "CONFIRMED", headers=FOREIGN).status_code == 404
+        assert resolve(client, DRAIN_0630, "CONFIRMED", headers=FOREIGN).status_code == 404
         r = client.post("/v1/anomalies/scan", headers=OTHER, json={
             "vehicleIds": ["veh-2"], "from": "2026-09-16T06:00:00", "to": "2026-09-16T08:00:00",
             "utcOffsetMinutes": OFFSET})
         assert r.json()["results"] == [{"vehicleId": "veh-2", "ok": False, "error": "Машина не найдена или недоступна "
                                         "этому пользователю", "anomalies": [], "newIds": [], "modelsReady": None}]
-        assert resolve(client, "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T02:30Z", "CONFIRMED").status_code == 200
+        assert resolve(client, "rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T02:30Z", "CONFIRMED").status_code == 200
 
 
 def test_resolve_records_who_and_when_and_history(make_client):
     with make_client() as client:
         scan(client, "2026-09-16T06:00:00", "2026-09-16T08:00:00")
-        r = resolve(client, OVERHEAT_0630, "FALSE_ALARM", "Ошибка датчика", user="Петров")
+        r = resolve(client, DRAIN_0630, "FALSE_ALARM", "Ошибка датчика", user="Петров")
         assert r.status_code == 200
         a = r.json()
         assert a["resolution"] == "FALSE_ALARM" and a["falseAlarmReason"] == "Ошибка датчика"
         assert a["resolvedBy"] == "Петров" and a["resolvedAt"] > 0 and a["eventTime"] == "2026-09-16T06:30"
         # Причина бывает только у ложной тревоги; null — вернуть в «ждут решения».
-        assert resolve(client, OVERHEAT_0630, "CONFIRMED", "лишнее", user="Иванов").json()["falseAlarmReason"] is None
+        assert resolve(client, DRAIN_0630, "CONFIRMED", "лишнее", user="Иванов").json()["falseAlarmReason"] is None
         assert listing(client, status="confirmed")["total"] == 1
         assert listing(client, status="open")["total"] == 1
-        reopened = resolve(client, OVERHEAT_0630, None).json()
+        reopened = resolve(client, DRAIN_0630, None).json()
         assert reopened["resolution"] is None and reopened["resolvedBy"] is None
         # Приложение не сериализует null: без поля resolution — тоже возврат в «ждут решения».
-        resolve(client, OVERHEAT_0630, "CONFIRMED")
-        r = client.post(f"/v1/anomalies/{quote(OVERHEAT_0630, safe='')}/resolve", headers=AUTH,
+        resolve(client, DRAIN_0630, "CONFIRMED")
+        r = client.post(f"/v1/anomalies/{quote(DRAIN_0630, safe='')}/resolve", headers=AUTH,
                         json={"utcOffsetMinutes": OFFSET})
         assert r.status_code == 200 and r.json()["resolution"] is None
         assert listing(client, status="open")["total"] == 2
-        history = asyncio.run(client.app.state.store.history(SCHEMA_ID, OVERHEAT_0630))
+        history = asyncio.run(client.app.state.store.history(SCHEMA_ID, DRAIN_0630))
     assert [(d.resolution and d.resolution.value, d.user_name) for d in history] == [
         ("FALSE_ALARM", "Петров"), ("CONFIRMED", "Иванов"), (None, None), ("CONFIRMED", None), (None, None)]
 
@@ -249,7 +249,7 @@ def test_list_filters_and_limit(make_client):
         assert everything["items"][0]["eventTime"] == "2026-09-16T11:30"
         assert listing(client, severity="WARNING")["total"] == 0
         assert listing(client, severity=["CRITICAL", "WARNING"])["total"] == 12
-        # Период — по пересечению с эпизодом: 06:35–06:36 попадает в перегрев 06:30–06:39.
+        # Период — по пересечению с эпизодом: 06:35–06:36 попадает в слив 06:30–06:39.
         window = listing(client, **{"from": "2026-09-16T06:35:00", "to": "2026-09-16T06:36:00"})
         assert [a["eventTime"] for a in window["items"]] == ["2026-09-16T06:30"]
         assert listing(client, vehicleId="veh-1")["total"] == 0
@@ -284,46 +284,46 @@ def test_expired_token_during_scan_is_401_not_vehicle_error(make_client):
 def test_store_survives_app_restart(make_client):
     with make_client() as client:
         scan(client, "2026-09-16T06:00:00", "2026-09-16T08:00:00")
-        resolve(client, OVERHEAT_0630, "CONFIRMED", user="Петров")
+        resolve(client, DRAIN_0630, "CONFIRMED", user="Петров")
     with make_client() as client:
         stored = listing(client)
     assert stored["total"] == 2 and stored["lastScanAt"] is not None
-    assert next(a for a in stored["items"] if a["id"] == OVERHEAT_0630)["resolvedBy"] == "Петров"
+    assert next(a for a in stored["items"] if a["id"] == DRAIN_0630)["resolvedBy"] == "Петров"
 
 
 def test_retention_removes_old_events_and_their_decisions(make_client):
     with make_client() as client:
         scan(client, "2026-09-16T06:00:00", "2026-09-16T08:00:00")
-        resolve(client, OVERHEAT_0630, "CONFIRMED")
+        resolve(client, DRAIN_0630, "CONFIRMED")
         store = client.app.state.store
         removed = asyncio.run(store.purge(datetime(2026, 9, 16, 2, 0) + timedelta(days=180)))
         assert removed == 1
-        assert [a["id"] for a in listing(client)["items"]] == ["rule|overheat|veh-2|TemperatureCOOL|2026-09-16T02:30Z"]
-        assert asyncio.run(store.history(SCHEMA_ID, OVERHEAT_0630)) == []
+        assert [a["id"] for a in listing(client)["items"]] == ["rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T02:30Z"]
+        assert asyncio.run(store.history(SCHEMA_ID, DRAIN_0630)) == []
 
 
 # --- перенос решений с устройства ---
 
-def _local_item(local_id: str, event: str, resolution=None, reason=None, vehicle="veh-2", kind="overheat",
-                parameter="TemperatureCOOL") -> dict:
+def _local_item(local_id: str, event: str, resolution=None, reason=None, vehicle="veh-2", kind="fuel_drain",
+                parameter="TankMainFuelDnVol") -> dict:
     return {"localId": local_id, "vehicleId": vehicle, "vehicleName": "Урал NEXT А001АА", "kind": kind,
-            "parameterName": parameter, "title": "Перегрев двигателя", "eventTime": event,
+            "parameterName": parameter, "title": "Слив топлива", "eventTime": event,
             "resolution": resolution, "reason": reason}
 
 
 def test_import_matches_local_decisions_and_reports_unmatched(make_client):
     items = [
         # id устройства на 2-минутной сетке — время совпадает или отличается в пределах допуска.
-        _local_item("rule|overheat|veh-2|TemperatureCOOL|2026-09-16T06:30", "2026-09-16T06:30:00", "CONFIRMED"),
-        _local_item("rule|overheat|veh-2|TemperatureCOOL|2026-09-16T07:32", "2026-09-16T07:32:00", "FALSE_ALARM",
+        _local_item("rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T06:30", "2026-09-16T06:30:00", "CONFIRMED"),
+        _local_item("rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T07:32", "2026-09-16T07:32:00", "FALSE_ALARM",
                     "Ошибка датчика"),
-        _local_item("rule|overheat|veh-2|TemperatureCOOL|2026-09-16T08:30", "2026-09-16T08:30:00"),
+        _local_item("rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T08:30", "2026-09-16T08:30:00"),
         # Такого события стенд не находит, машина veh-3 недоступна.
         _local_item("rule|drain|veh-2|FuelDrainVolume|2026-09-16T07:00", "2026-09-16T07:00:00", "CONFIRMED",
                     kind="drain", parameter="FuelDrainVolume"),
-        _local_item("rule|overheat|veh-3|TemperatureCOOL|2026-09-16T06:30", "2026-09-16T06:30:00", "CONFIRMED",
+        _local_item("rule|fuel_drain|veh-3|TankMainFuelDnVol|2026-09-16T06:30", "2026-09-16T06:30:00", "CONFIRMED",
                     vehicle="veh-3"),
-        _local_item("rule|overheat|veh-2|TemperatureCOOL|2026-09-16T09:15", "2026-09-16T09:15:00"),
+        _local_item("rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T09:15", "2026-09-16T09:15:00"),
     ]
     with make_client() as client:
         h = {**AUTH, "X-User-Name": quote("Петров")}
@@ -333,16 +333,16 @@ def test_import_matches_local_decisions_and_reports_unmatched(make_client):
         stored = {a["id"]: a for a in listing(client)["items"]}
         again = client.post("/v1/anomalies/import", json={"utcOffsetMinutes": OFFSET, "items": items[:2]},
                             headers=AUTH).json()
-        history = asyncio.run(client.app.state.store.history(SCHEMA_ID, OVERHEAT_0630))
+        history = asyncio.run(client.app.state.store.history(SCHEMA_ID, DRAIN_0630))
     assert report["decisions"] == 4 and report["applied"] == 2 and report["alreadyResolved"] == 0
     assert report["restored"] == 1 and report["notFound"] == 1 and report["scanErrors"] == []
     assert {(u["localId"].split("|")[2], u["why"]) for u in report["unmatched"]} == {
         ("veh-2", "стенд не нашёл это событие при проверке того же периода"),
         ("veh-3", "машина недоступна этому пользователю на стенде"),
     }
-    assert stored[OVERHEAT_0630]["resolution"] == "CONFIRMED" and stored[OVERHEAT_0630]["resolvedBy"] == "Петров"
-    assert stored["rule|overheat|veh-2|TemperatureCOOL|2026-09-16T02:30Z"]["falseAlarmReason"] == "Ошибка датчика"
-    assert stored["rule|overheat|veh-2|TemperatureCOOL|2026-09-16T03:30Z"]["resolution"] is None
+    assert stored[DRAIN_0630]["resolution"] == "CONFIRMED" and stored[DRAIN_0630]["resolvedBy"] == "Петров"
+    assert stored["rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T02:30Z"]["falseAlarmReason"] == "Ошибка датчика"
+    assert stored["rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T03:30Z"]["resolution"] is None
     # Повторный перенос не перезаписывает решения, уже принятые на стенде.
     assert again["applied"] == 0 and again["alreadyResolved"] == 2
     assert [d.origin for d in history] == ["import"]
@@ -370,13 +370,13 @@ def test_assistant_lists_anomalies_and_tells_decision(make_client, fakes):
     with make_client() as client:
         empty = client.post("/v1/chat", json=ask("Какие аномалии за сутки?"), headers=AUTH).json()["reply"]
         scan(client, "2026-09-16T06:00:00", "2026-09-16T08:00:00")
-        resolve(client, OVERHEAT_0630, "FALSE_ALARM", "Ошибка датчика", user="Петров")
-        decision = client.post("/v1/chat", json=ask("Что решили по этой аномалии?", anomalyId=OVERHEAT_0630),
+        resolve(client, DRAIN_0630, "FALSE_ALARM", "Ошибка датчика", user="Петров")
+        decision = client.post("/v1/chat", json=ask("Что решили по этой аномалии?", anomalyId=DRAIN_0630),
                                headers=AUTH).json()["reply"]
         missing = client.post("/v1/chat", json=ask("Что решили по этой аномалии?", anomalyId="rule|нет"),
                               headers=AUTH)
     assert "Проверок с сохранением по этой схеме ещё не было" in empty
-    assert decision == "Урал NEXT А001АА, Перегрев двигателя: ложная тревога (Ошибка датчика), решил Петров."
+    assert decision == "Урал NEXT А001АА, Слив топлива: ложная тревога (Ошибка датчика), решил Петров."
     context = [m["content"] for m in fakes.state.llm_requests[-1]["messages"] if m["role"] == "system"]
     assert any("в хранилище стенда её нет" in c for c in context)
     assert missing.status_code == 200
