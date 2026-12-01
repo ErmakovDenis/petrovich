@@ -4,8 +4,10 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -41,6 +43,21 @@ class ApiAnomalyCheckerTest {
 
     private fun checker() = ApiAnomalyChecker(api()) { it.id.toInt() }
 
+    /** Вход по новому контракту: логин выдаёт cookie-сессию, остальные пути её требуют. */
+    private fun enqueueLogin() = server.enqueue(
+        MockResponse().setResponseCode(200)
+            .setHeader("Set-Cookie", "petrovich_session=fake-session; Max-Age=2592000; Path=/; HttpOnly")
+            .setBody("""{"username":"op","role":"admin"}"""),
+    )
+
+    /** Следующий запрос к API без учёта служебного входа (SessionAuthInterceptor логинится сам). */
+    private fun takeApiRequest(): RecordedRequest {
+        while (true) {
+            val request = server.takeRequest()
+            if (!request.path!!.startsWith("/api/v1/auth/login")) return request
+        }
+    }
+
     private fun anomalyJson(
         id: Int = 7,
         kind: String = "fuel_drain",
@@ -62,16 +79,17 @@ class ApiAnomalyCheckerTest {
 
     @Test
     fun eventsFeedIsPagedAndMapped() = runTest {
+        enqueueLogin()
         server.enqueue(MockResponse().setBody("""{"total":2,"items":[${eventJson()}]}"""))
         server.enqueue(MockResponse().setBody("""{"total":2,"items":[${eventJson(id = 27898)}]}"""))
         val all = checker().checkAll(to.minusDays(1), to)
 
         assertEquals(2, all.size)
-        val first = server.takeRequest()
+        val first = takeApiRequest()
         assertEquals("GET", first.method)
         assertTrue(first.path, first.path!!.startsWith("/api/v1/anomaly-events"))
         assertTrue(first.path, first.path!!.contains("date_from=") && first.path!!.contains("offset=0"))
-        assertTrue(server.takeRequest().path!!.contains("offset=1"))
+        assertTrue(takeApiRequest().path!!.contains("offset=1"))
 
         val a = all.first()
         assertEquals("api|fuel_drain|27913", a.id)
@@ -94,6 +112,7 @@ class ApiAnomalyCheckerTest {
 
     @Test
     fun eventStatusMapsToResolution() = runTest {
+        enqueueLogin()
         server.enqueue(
             MockResponse().setBody(
                 """{"total":2,"items":[""" +
@@ -109,20 +128,35 @@ class ApiAnomalyCheckerTest {
 
     @Test
     fun healthIsDecodedForTheSettingsCheck() = runTest {
+        // /health отвечает без авторизации; профиль сессии — проверка учётных данных.
         server.enqueue(MockResponse().setBody("""{"status":"ok","service":"petrovich"}"""))
         assertEquals("ok", api().health().status)
-        assertEquals("/health", server.takeRequest().path)
+        assertEquals("/health", takeApiRequest().path)
+
+        enqueueLogin()
+        server.enqueue(MockResponse().setBody("""{"username":"op","full_name":"Оператор","role":"admin"}"""))
+        assertEquals("Оператор", api().me().fullName)
+        val me = takeApiRequest()
+        assertEquals("/api/v1/auth/me", me.path)
+        assertEquals("petrovich_session=fake-session", me.getHeader("Cookie"))
     }
 
     @Test
-    fun basicAuthIsSentAndAnomalyIsMapped() = runTest {
+    fun loginIsPerformedAndSessionCookieIsSent() = runTest {
+        enqueueLogin()
         server.enqueue(MockResponse().setBody("[${anomalyJson()}]"))
         val anomalies = checker().check(vehicle, to.minusHours(24), to)
 
-        val request = server.takeRequest()
+        val login = server.takeRequest()
+        assertEquals("POST", login.method)
+        assertEquals("/api/v1/auth/login", login.path)
+        assertEquals("""{"username":"op","password":"secret"}""", login.body.readUtf8())
+
+        val request = takeApiRequest()
         assertEquals("POST", request.method)
         assertEquals("/api/v1/anomalies/detect/42", request.path)
-        assertEquals("Basic b3A6c2VjcmV0", request.getHeader("Authorization"))
+        assertEquals("petrovich_session=fake-session", request.getHeader("Cookie"))
+        assertNull(request.getHeader("Authorization"))
 
         val a = anomalies.single()
         assertEquals("api|fuel_drain|7", a.id)
@@ -142,7 +176,28 @@ class ApiAnomalyCheckerTest {
     }
 
     @Test
+    fun sessionIsReusedAndRefreshedWhenApiAnswers401() = runTest {
+        enqueueLogin()
+        server.enqueue(MockResponse().setBody("""{"total":1,"items":[${eventJson()}]}"""))
+        server.enqueue(MockResponse().setBody("""{"total":1,"items":[${eventJson()}]}"""))
+        val checking = checker()
+
+        assertEquals(1, checking.checkAll(to, to).size)
+        assertEquals(1, checking.checkAll(to, to).size)
+        // Один вход на первый вызов; второй вызов ушёл с той же сессией (без нового входа).
+        assertEquals(3, server.requestCount)
+
+        // Сессия отозвана: лента ответила 401 — клиент входит заново и повторяет запрос.
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"Требуется аутентификация."}"""))
+        enqueueLogin()
+        server.enqueue(MockResponse().setBody("""{"total":1,"items":[${eventJson()}]}"""))
+        assertEquals(1, checking.checkAll(to, to).size)
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
     fun severityAndEmptyListAreMapped() = runTest {
+        enqueueLogin()
         server.enqueue(
             MockResponse().setBody(
                 "[" +
@@ -155,16 +210,23 @@ class ApiAnomalyCheckerTest {
         assertEquals(listOf(Severity.WARNING, Severity.INFO), anomalies.map { it.severity })
         assertEquals("Слив топлива 30 л", anomalies.first().title)
 
+        enqueueLogin()
         server.enqueue(MockResponse().setBody("[]"))
         assertTrue(checker().check(vehicle, to, to).isEmpty())
     }
 
     @Test
     fun httpErrorsBecomeReadableText() = runTest {
+        // 401 от ленты: повторный вход тоже не принят — креды не подходят.
+        enqueueLogin()
+        server.enqueue(MockResponse().setResponseCode(401))
+        enqueueLogin()
         server.enqueue(MockResponse().setResponseCode(401))
         assertFailsWith("API аномалий не принял логин/пароль — проверьте их в настройках") { checker().check(vehicle, to, to) }
+        enqueueLogin()
         server.enqueue(MockResponse().setResponseCode(404))
         assertFailsWith("Урал NEXT А001АА: машина не найдена в API аномалий") { checker().check(vehicle, to, to) }
+        enqueueLogin()
         server.enqueue(MockResponse().setResponseCode(500))
         assertFailsWith("API аномалий ответил ошибкой 500") { checker().check(vehicle, to, to) }
     }
