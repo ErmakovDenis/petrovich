@@ -23,7 +23,7 @@ def check(client: TestClient, vehicle_id: str = "veh-2", headers: dict = AUTH, *
     return client.post("/v1/anomalies/check", headers=headers, json={"vehicleId": vehicle_id, **PERIOD, **extra})
 
 
-def test_rules_find_overheat_and_analytics_not_ready(make_client, fakes):
+def test_rules_find_fuel_drain_and_analytics_not_ready(make_client, fakes):
     with make_client() as client:
         r = check(client)
     assert r.status_code == 200, r.text
@@ -33,15 +33,15 @@ def test_rules_find_overheat_and_analytics_not_ready(make_client, fakes):
                                                "detail": "предиктивная аналитика: модель не загружена",
                                                "anomaliesFound": 0}
     assert body["analytics"]["antifraud"]["status"] == "not_ready"
-    # Перегрев 108 °C с 30-й по 39-ю минуту каждого часа: 6 эпизодов, id как у BaselineAnomalyDetector.
+    # Слив 42,5 л с 30-й по 39-ю минуту каждого часа: 6 эпизодов, id как у BaselineAnomalyDetector.
     ids = [a["id"] for a in body["anomalies"]]
-    assert ids == [f"rule|overheat|veh-2|TemperatureCOOL|2026-09-16T{h:02d}:30" for h in range(6, 12)]
+    assert ids == [f"rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T{h:02d}:30" for h in range(6, 12)]
     assert body["rulesAnomalies"] == 6
     first = body["anomalies"][0]
     assert (first["severity"], first["title"], first["value"], first["source"]) == \
-        ("CRITICAL", "Перегрев двигателя", 108.0, "Базовые правила")
-    assert first["vehicleName"] == "Урал NEXT А001АА" and first["category"] == "ENGINE"
-    assert first["description"] == "Температура охлаждающей жидкости 108 °C (норма до 100 °C)."
+        ("CRITICAL", "Слив топлива", 42.5, "Базовые правила")
+    assert first["vehicleName"] == "Урал NEXT А001АА" and first["category"] == "FUEL"
+    assert first["description"] == "AutoGRAPH зафиксировал слив 42,5 л."
 
 
 def test_analytics_gets_telemetry_and_api_key(make_client, fakes):
@@ -102,9 +102,37 @@ def test_analytics_unreachable(fakes):
     assert body["rulesAnomalies"] == 6
 
 
-def test_thresholds_from_settings(make_client):
-    with make_client(test_settings(rules=RuleThresholds(overheat_celsius=110))) as client:
-        assert check(client).json()["anomalies"] == []
+def test_thresholds_from_settings():
+    """Пороги правил — настройка стенда (FS_RULES__*): детектор получает RuleThresholds из настроек, менять код
+    не нужно. Разрыв всех каналов на 20 мин виден при пороге 10 мин и пропускается при пороге 30 мин."""
+    from datetime import datetime, timedelta
+
+    from fleet_service.rules.baseline import detect_episodes
+    from fleet_service.schemas.contract import (
+        CategoryTable, MetricCategory, ParameterColumn, ParameterInfo, Vehicle, VehicleTelemetry,
+    )
+
+    times = [datetime(2026, 9, 16, 6, 0) + timedelta(minutes=5 * i) for i in range(13)]
+    columns = [
+        ParameterColumn(
+            parameter=ParameterInfo(name="Power", caption="Питание", unit=None, category=MetricCategory.POWER),
+            values=[1.0] * 4 + [None] * 4 + [1.0] * 5,
+        ),
+        # Второй канал тоже молчит в разрыве: иначе «остальные живы» и срабатывает частичный data_gap.
+        ParameterColumn(
+            parameter=ParameterInfo(name="TankMainFuelLevel", caption="Уровень топлива", unit="л",
+                                    category=MetricCategory.FUEL),
+            values=[180.0] * 4 + [None] * 4 + [180.0] * 5,
+        ),
+    ]
+    telemetry = VehicleTelemetry(
+        vehicle=Vehicle(id="veh-2", name="Урал NEXT А001АА"), from_=times[0], to=times[-1],
+        tables={MetricCategory.POWER: CategoryTable(
+            category=MetricCategory.POWER, timestamps=times, columns=columns)},
+    )
+    assert [e.anomaly.id for e in detect_episodes(telemetry, RuleThresholds())] == \
+        ["rule|data_gap_all_channels_unavailable|veh-2|telemetry|2026-09-16T06:20"]
+    assert detect_episodes(telemetry, RuleThresholds(gap_all_channels_min_minutes=30)) == []
 
 
 def test_access_and_validation(make_client):
@@ -143,7 +171,7 @@ def test_tool_outcomes(make_client, fakes):
         fakes.state.analytics = "ready"
         none = run_check(client, {"vehicle_id": "veh-1", **args})
     assert found["outcome"] == "anomalies_found" and found["total"] == 6 and found["truncated"] is True
-    assert [a["type"] for a in found["anomalies"]] == ["overheat", "overheat"]
+    assert [a["type"] for a in found["anomalies"]] == ["fuel_drain", "fuel_drain"]
     assert found["predictiveCheckAvailable"] is False and "только по правилам" in found["message"]
     assert unavailable["outcome"] == "analytics_unavailable" and unavailable["total"] == 0
     assert unavailable["predictiveCheckAvailable"] is False
@@ -159,11 +187,11 @@ def test_anomaly_kind_tolerates_foreign_id_format():
     assert _kind("3f1c2a9e-uuid-без-разделителей") == ""
 
 
-# Период по умолчанию — последние сутки от текущего времени: число часовых эпизодов перегрева veh-2 (24 или 25)
+# Период по умолчанию — последние сутки от текущего времени: число часовых эпизодов слива veh-2 (24 или 25)
 # зависит от минуты запуска теста.
 @pytest.mark.parametrize("mode, question, reply", [
     ("not_ready", "Есть ли аномалии у Урал за сутки?",
-     r"Урал NEXT А001АА: найдено аномалий — 2[45] \(Перегрев двигателя\)\. Предиктивная проверка недоступна\."),
+     r"Урал NEXT А001АА: найдено аномалий — 2[45] \(Слив топлива\)\. Предиктивная проверка недоступна\."),
     ("ready", "Проверь FAW на нарушения", r"FAW №1: правила и аналитика нарушений не нашли\."),
     ("not_ready", "Проверь FAW на нарушения", r"FAW №1: по правилам нарушений нет, но предиктивная проверка недоступна\."),
 ])
