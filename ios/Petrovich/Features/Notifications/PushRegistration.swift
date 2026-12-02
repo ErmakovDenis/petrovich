@@ -9,11 +9,13 @@ final class PushRegistration: ObservableObject {
     @Published var statusText = ""
 
     private let settings: AppSettings
+    private weak var fleet: FleetRepository?
     private var tokenObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, fleet: FleetRepository? = nil) {
         self.settings = settings
+        self.fleet = fleet
         tokenObserver = NotificationCenter.default.addObserver(forName: .apnsTokenReceived, object: nil, queue: .main) { [weak self] note in
             guard let hex = note.object as? String else { return }
             Task { @MainActor in
@@ -28,6 +30,10 @@ final class PushRegistration: ObservableObject {
             }
         }
         Task { await refreshAuthorization() }
+    }
+
+    func attach(fleet: FleetRepository) {
+        self.fleet = fleet
     }
 
     deinit {
@@ -52,23 +58,38 @@ final class PushRegistration: ObservableObject {
     func refreshAuthorization() async {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         isAuthorized = settings.authorizationStatus == .authorized
+        if isAuthorized {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
     }
 
-    /// Регистрация токена на стенде (волна 5). Если ручки ещё нет — ошибка остаётся в statusText.
+    /// Повторная отправка сохранённого APNs-токена на стенд после логина / resume.
+    func syncStoredTokenIfNeeded() async {
+        let token = settings.apnsDeviceToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return }
+        await registerOnStand(token: token)
+    }
+
     private func registerOnStand(token: String) async {
         guard !settings.sessionToken.isEmpty else {
             statusText = "Токен сохранён локально; на стенд отправим после входа"
             return
         }
         do {
-            let url = URL(string: settings.serverURL) ?? AppConfig.standURL
-            let client = StandClient(baseURL: url, sessionToken: settings.sessionToken, schemaId: settings.schemaId)
-            struct Body: Encodable {
-                var platform: String
-                var deviceToken: String
+            if let fleet {
+                try await fleet.registerPushToken(token)
+            } else {
+                let url = URL(string: settings.serverURL) ?? AppConfig.standURL
+                let client = StandClient(baseURL: url, credentials: settings.standCredentials)
+                struct Body: Encodable {
+                    var platform: String
+                    var deviceToken: String
+                }
+                _ = try await client.postRaw(
+                    "v1/devices/push-token",
+                    body: try StandJSON.encode(Body(platform: "ios", deviceToken: token))
+                )
             }
-            let data = try JSONEncoder().encode(Body(platform: "ios", deviceToken: token))
-            _ = try await client.postRaw("v1/devices/push-token", body: data)
             statusText = "Токен зарегистрирован на стенде"
         } catch {
             statusText = "Локально ок; стенд: \(error.localizedDescription)"

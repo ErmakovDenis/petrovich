@@ -66,7 +66,8 @@ git push origin feature/ios-app
 
 ## Перед релизом / паритет
 
-- [ ] Иконка 1024×1024 в `Assets.xcassets/AppIcon`
+- [x] Иконка 1024×1024 в `Assets.xcassets/AppIcon` (заготовка под бренд)
+- [x] `Petrovich.entitlements` с `aps-environment=production` (нужен Push на App ID в ASC)
 - [ ] Privacy strings в Info.plist (микрофон / речь — заготовки уже есть)
 - [ ] `STAND_URL` / `AUTOGRAPH_BASE_URL` для прод
 - [ ] APNs key на стенде `fleet_service` (когда понадобится push)

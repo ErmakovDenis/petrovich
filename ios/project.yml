@@ -27,9 +27,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: ru.petrovich.telemetry
         INFOPLIST_FILE: Petrovich/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: false
+        CODE_SIGN_ENTITLEMENTS: Petrovich/Resources/Petrovich.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         STAND_URL: "https://petrovichai.ru"
         AUTOGRAPH_BASE_URL: "https://web.tk-ekat.ru/ServiceJSON/"
+        PETROVICH_AI_URL: "https://petrovichai.ru/"
     info:
       path: Petrovich/Resources/Info.plist
       properties:
@@ -37,5 +39,17 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - remote-notification
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - ru.petrovich.telemetry.refresh
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+        UIAppFonts:
+          - Resources/Fonts/onest.ttf
+          - Resources/Fonts/manrope.ttf
+          - Fonts/onest.ttf
+          - Fonts/manrope.ttf
+          - onest.ttf
+          - manrope.ttf

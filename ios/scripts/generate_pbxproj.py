@@ -50,6 +50,8 @@ def main() -> None:
         file_entries.append((uid(), path, uid()))
     plist_id, plist_build = uid(), uid()
     assets_id, assets_build = uid(), uid()
+    font_files = sorted((SRC / "Resources" / "Fonts").glob("*.ttf")) if (SRC / "Resources" / "Fonts").is_dir() else []
+    font_entries: list[tuple[str, Path, str]] = [(uid(), p, uid()) for p in font_files]
 
     lines: list[str] = []
     w = lines.append
@@ -65,6 +67,8 @@ def main() -> None:
         w(f"\t\t{bid} /* {path.name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {path.name} */; }};")
     w(f"\t\t{plist_build} /* Info.plist in Resources */ = {{isa = PBXBuildFile; fileRef = {plist_id} /* Info.plist */; }};")
     w(f"\t\t{assets_build} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {assets_id} /* Assets.xcassets */; }};")
+    for fid, path, bid in font_entries:
+        w(f"\t\t{bid} /* {path.name} in Resources */ = {{isa = PBXBuildFile; fileRef = {fid} /* {path.name} */; }};")
 
     # PBXFileReference
     w(f"\t\t{product_ref} /* Petrovich.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Petrovich.app; sourceTree = BUILT_PRODUCTS_DIR; }};")
@@ -73,6 +77,9 @@ def main() -> None:
         w(f"\t\t{fid} /* {path.name} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = {path.name}; sourceTree = \"<group>\"; }};")
     w(f"\t\t{plist_id} /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = \"<group>\"; }};")
     w(f"\t\t{assets_id} /* Assets.xcassets */ = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = \"<group>\"; }};")
+    for fid, path, _ in font_entries:
+        rel = path.relative_to(SRC).as_posix()
+        w(f"\t\t{fid} /* {path.name} */ = {{isa = PBXFileReference; lastKnownFileType = file; path = {rel}; sourceTree = \"<group>\"; }};")
 
     # Groups — flat Sources for simplicity; paths via name only (files must live correctly on disk for XcodeGen; this pbxproj is a bootstrap)
     # Better approach: put all file refs with full relative path from group
@@ -97,6 +104,7 @@ def main() -> None:
         + "".join(f"\t\t\t\t{fid} /* {path.name} */,\n" for fid, path, _ in file_entries)
         + f"\t\t\t\t{plist_id} /* Info.plist */,\n"
         + f"\t\t\t\t{assets_id} /* Assets.xcassets */,\n"
+        + "".join(f"\t\t\t\t{fid} /* {path.name} */,\n" for fid, path, _ in font_entries)
         + f"\t\t\t);\n"
         f"\t\t\tpath = Petrovich;\n"
         f"\t\t\tsourceTree = \"<group>\";\n"
@@ -123,6 +131,8 @@ def main() -> None:
 
     w(f"\t\t{resources_phase} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (")
     w(f"\t\t\t{assets_build} /* Assets.xcassets in Resources */,")
+    for _, path, bid in font_entries:
+        w(f"\t\t\t{bid} /* {path.name} in Resources */,")
     w("\t\t); runOnlyForDeploymentPostprocessing = 0; };")
 
     w(f"\t\t{frameworks_phase} = {{isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }};")
@@ -168,6 +178,7 @@ def main() -> None:
             w("\t\t\tSWIFT_VERSION = 5.9;")
         else:
             w("\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;")
+            w("\t\t\tCODE_SIGN_ENTITLEMENTS = Petrovich/Resources/Petrovich.entitlements;")
             w("\t\t\tCODE_SIGN_STYLE = Automatic;")
             w("\t\t\tCURRENT_PROJECT_VERSION = 1;")
             w("\t\t\tGENERATE_INFOPLIST_FILE = NO;")

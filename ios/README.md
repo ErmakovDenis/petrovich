@@ -53,6 +53,28 @@ xcodebuild -scheme Petrovich -destination 'platform=iOS Simulator,name=iPhone 16
 
 Пароль AutoGRAPH — в Keychain; остальное — UserDefaults.
 
+## API стенда (как Android)
+
+Клиент совместим с `fleet_service` / Android `StandClient`:
+
+| | |
+|--|--|
+| Auth | `Authorization: Bearer <session>`, `X-Schema-Id`, `X-User-Name` |
+| Парк | `GET /v1/vehicles` |
+| Аномалии | `GET /v1/anomalies?utcOffsetMinutes=&limit=` |
+| Виджеты | `GET /v1/widget-stats?from=&to=` (чанки по 13 дней при ошибке) |
+| Чат | `POST /v1/chat` (`messages`, `utcOffsetMinutes`, опционально `anomalyId`) |
+| Telegram | `GET /v1/telegram/chats`, `POST /v1/telegram/pair|link`, unlink по сегментам пути |
+| Scan | `POST /v1/anomalies/scan` (`fallbackRules` из настроек) |
+
+При 401 клиент заново логинится в AutoGRAPH и повторяет запрос один раз.
+
+### Антифрод (API 1 курса)
+
+Креды и вход в API Антифрод — **на стенде** (`FS_PETROVICH_AI_URL/USER/PASSWORD`). Контракт сервиса: cookie-сессия `petrovich_session` через `POST /api/v1/auth/login` (HTTP Basic больше не работает).
+
+iOS читает ленту через стенд и показывает дисклеймер по `feedSource` (`api` / `api_cache` / `rules` / `unavailable`). Переключатель «общие правила при недоступности» — в «Подключение и данные». Опциональный прямой клиент: `PetrovichAiClient` (cookie-auth), для отладки.
+
 ## Структура
 
 ```

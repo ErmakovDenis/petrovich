@@ -6,6 +6,8 @@
 #    "Petrovich App Store Connect" (Issuer ID, Key ID, .p8).
 # 2. Code signing identities: Apple Distribution cert + App Store profile
 #    для bundle id ru.petrovich.telemetry (Generate/Fetch по тому же API key).
+#    На App ID включите Push Notifications — entitlements:
+#    ios/Petrovich/Resources/Petrovich.entitlements (aps-environment=production).
 # 3. Environment variables (workflow или group): APP_STORE_APPLE_ID =
 #    числовой Apple ID приложения из App Store Connect → App Information.
 #

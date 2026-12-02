@@ -38,6 +38,19 @@
 		<string>remote-notification</string>
 		<string>fetch</string>
 	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>ru.petrovich.telemetry.refresh</string>
+	</array>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Resources/Fonts/onest.ttf</string>
+		<string>Resources/Fonts/manrope.ttf</string>
+		<string>Fonts/onest.ttf</string>
+		<string>Fonts/manrope.ttf</string>
+		<string>onest.ttf</string>
+		<string>manrope.ttf</string>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Голосовой ввод вопросов Петровичу</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
@@ -46,5 +59,7 @@
 	<string>$(STAND_URL)</string>
 	<key>AutoGraphBaseURL</key>
 	<string>$(AUTOGRAPH_BASE_URL)</string>
+	<key>PetrovichAiURL</key>
+	<string>$(PETROVICH_AI_URL)</string>
 </dict>
 </plist>

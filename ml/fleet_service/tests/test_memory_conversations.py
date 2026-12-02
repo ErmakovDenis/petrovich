@@ -51,10 +51,21 @@ def post(client, bound, body):
     return client.post("/v2/chat", headers=headers(bound), json=body)
 
 
-def create(client, bound):
-    response = client.post("/v2/conversations", headers=headers(bound), json={"channel": "android"})
+def create(client, bound, channel: str = "android"):
+    response = client.post("/v2/conversations", headers=headers(bound), json={"channel": channel})
     assert response.status_code == 200, response.text
     return response.json()["id"]
+
+
+def test_ios_channel_creates_separate_conversation(make_client):
+    with make_client(config(), llm=FakeLLM(text("ok"))) as client:
+        bound = enroll(client)
+        android_id = create(client, bound, "android")
+        ios_id = create(client, bound, "ios")
+        assert android_id != ios_id
+        ios_meta = client.get(f"/v2/conversations/{ios_id}", headers=headers(bound))
+        assert ios_meta.status_code == 200
+        assert ios_meta.json()["channel"] == "ios"
 
 
 def test_restart_replay_and_two_devices_share_owned_history(make_client):

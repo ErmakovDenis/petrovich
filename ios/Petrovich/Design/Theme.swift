@@ -16,6 +16,8 @@ struct PetrovichColors {
     let highSoft: Color
     let med: Color
     let medSoft: Color
+    let low: Color
+    let lowSoft: Color
     let ok: Color
     let okSoft: Color
     let isDark: Bool
@@ -35,6 +37,8 @@ struct PetrovichColors {
         highSoft: Color(hex: 0xFDECEA),
         med: Color(hex: 0x8A4B00),
         medSoft: Color(hex: 0xFFF4D6),
+        low: Color(hex: 0x3E5F85),
+        lowSoft: Color(hex: 0xE3EAF3),
         ok: Color(hex: 0x067647),
         okSoft: Color(hex: 0xE6F4EC),
         isDark: false
@@ -55,6 +59,8 @@ struct PetrovichColors {
         highSoft: Color(hex: 0x3A1D18),
         med: Color(hex: 0xF0B429),
         medSoft: Color(hex: 0x3A2C10),
+        low: Color(hex: 0x8FB0D2),
+        lowSoft: Color(hex: 0x1D2A38),
         ok: Color(hex: 0x4CC38A),
         okSoft: Color(hex: 0x14301F),
         isDark: true
