@@ -83,6 +83,7 @@ services:
     environment:
       <<: *llm
       FS_LLM_PROXY_URL: http://llm_proxy:4000
+      FS_PREDICTIVE_API_KEY: smoke-predictive-key
       # Сценарий задаёт вопросы подряд от одного пользователя; сам лимит проверяет tests/test_load_limits.py.
       FS_CHAT_BURST: "100"
       FS_METRICS_ENABLED: "true"
@@ -107,4 +108,6 @@ services:
     restart: "no"
 
   predictive_antifraud:
+    environment:
+      PA_API_KEY: smoke-predictive-key
     restart: "no"

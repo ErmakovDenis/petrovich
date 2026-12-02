@@ -124,7 +124,7 @@ fun SettingsScreen(onOpenConnection: () -> Unit, onRestartOnboarding: () -> Unit
 
             SectionLabel("История ассистента")
             Card {
-                SwitchRow("Сохранять разговоры на сервере", "Нужен подтверждённый личный профиль и включённая история на стенде",
+                SwitchRow("Сохранять разговоры на сервере", "Достаточно входа в приложение; требуется поддержка стенда",
                     s.serverChatHistory, onChecked = { v -> save { it.copy(serverChatHistory = v) } })
             }
 

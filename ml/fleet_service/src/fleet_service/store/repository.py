@@ -141,6 +141,7 @@ class AnomalyFilter:
     to_utc: datetime | None = None
     vehicle_id: str | None = None
     severities: Collection[str] = ()
+    kind: str | None = None
     status: str | None = None
     # Найдено впервые не раньше этого момента, epoch millis (уведомления в Telegram).
     detected_from_ms: int | None = None
@@ -369,6 +370,8 @@ class AnomalyRepository:
             conditions.append(A.c.end_utc >= f.from_utc)
         if f.to_utc is not None:
             conditions.append(A.c.start_utc <= f.to_utc)
+        if f.kind:
+            conditions.append(A.c.kind == f.kind)
         if f.severities:
             conditions.append(A.c.severity.in_(list(f.severities)))
         if f.detected_from_ms is not None:

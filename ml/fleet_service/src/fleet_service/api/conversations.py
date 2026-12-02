@@ -23,6 +23,7 @@ from ..memory.preferences import (
     preference_reply,
 )
 from ..memory.turn_journal import TurnJournal
+from ..memory.repository import MemoryRepository
 from ..schemas.chat import ChatRequest, ChatTurn
 from ..schemas.conversations import (
     CreateConversation,
@@ -294,6 +295,8 @@ async def chat(body: DurableChatRequest, request: Request, response: Response, u
                 response.headers["X-Conversation-Id"] = turn["conversation_id"]
                 response.headers["X-Client-Message-Id"] = body.client_message_id
                 features = frozenset({ALIASES} if settings.memory_aliases_enabled else set())
+                if settings.memory_investigations_enabled:
+                    features |= {"memory_investigations"}
                 if settings.memory_preferences_enabled:
                     features |= {PREFERENCES}
                 if body.allow_email and settings.email_configured:
@@ -309,6 +312,8 @@ async def chat(body: DurableChatRequest, request: Request, response: Response, u
                     principal=user.principal,
                     check_principal=user.check,
                     journal=journal,
+                    user_message=body.content,
+                    operation_id=turn["id"],
                     read_only_recovery=bool(calls),
                     alias_intent=alias_intent(body.content) if settings.memory_aliases_enabled else None,
                     preference_intent=(
@@ -443,3 +448,115 @@ async def email_action(
         )
     except EmailRefused as error:
         raise HTTPException(error.status, str(error)) from None
+
+
+@router.get("/me/memory")
+async def personal_memory(request: Request, response: Response, user: User,
+                          limit: Annotated[int, Query(ge=1, le=100)] = 50,
+                          offset: Annotated[int, Query(ge=0)] = 0):
+    """Просмотр и экспорт личных записей без передачи служебных полей хранения."""
+
+    no_cache(response)
+    repo = MemoryRepository(request.app.state.store)
+    aliases = await repo.aliases(user.principal, limit=limit, offset=offset)
+    preferences = await repo.preference_records(user.principal)
+    from ..memory.investigations import Investigations
+    visible = {v.id for v in await request.app.state.telemetry_service.fresh_vehicles(user.session, user.principal.tenant_id)}
+    notes = await Investigations(request.app.state.store).all_notes(user.principal, visible, limit, offset)
+    await user.check()
+    return {
+        "notes": [{"id": n["id"], "anomalyId": n["anomaly_id"], "vehicleId": n["vehicle_id"],
+                   "note": n["note"], "status": n["status"], "authorId": n["author_id"],
+                   "createdAt": n["created_at"], "source": n["source_type"], "sourceMessageId": n["source_message_id"]} for n in notes],
+        "hasMore": len(aliases) == limit or len(notes) == limit,
+        "extractionAvailable": request.app.state.settings.memory_extraction_enabled,
+        "autoExtractEnabled": (await repo.preferences(user.principal)).get("auto_extract_enabled", False),
+        "aliases": [{"id": r["id"], "alias": r["alias"], "vehicleId": r["entity_id"]} for r in aliases if r["entity_id"] in visible],
+        "preferences": [{"id": r["id"], "key": r["key"], "value": json.loads(r["value_json"])} for r in preferences],
+        "limit": limit, "offset": offset,
+    }
+
+
+@router.delete("/me/memory/{kind}/{identifier}", status_code=204)
+async def delete_personal_memory(kind: str, identifier: str, request: Request, response: Response, user: User):
+
+    if kind not in {"alias", "preference", "investigation_note"}:
+        raise HTTPException(422, "Неизвестный тип памяти")
+    await user.check()
+    try:
+        if kind == 'investigation_note':
+            from ..memory.investigations import Investigations
+            await Investigations(request.app.state.store).delete(user.principal, identifier)
+        else:
+            await MemoryRepository(request.app.state.store).delete_item(user.principal, kind, identifier)
+    except MemoryNotFound:
+        raise HTTPException(404, "Запись памяти не найдена") from None
+    no_cache(response)
+
+
+@router.patch('/me/memory')
+async def memory_settings(body: dict, request: Request, user: User):
+    if set(body) != {'autoExtractEnabled'} or type(body['autoExtractEnabled']) is not bool:
+        raise HTTPException(422, 'Ожидается autoExtractEnabled: true или false')
+    if body['autoExtractEnabled'] and not request.app.state.settings.memory_extraction_enabled:
+        raise HTTPException(503, 'Предложения памяти на стенде выключены')
+    await user.check()
+    await MemoryRepository(request.app.state.store).set_preference(
+        user.principal, 'auto_extract_enabled', body['autoExtractEnabled'])
+    return {'autoExtractEnabled': body['autoExtractEnabled']}
+
+
+@router.get('/me/memory/candidates')
+async def memory_candidates(request: Request, user: User):
+    from ..memory.extraction import ExtractionRepository
+    if not request.app.state.settings.memory_extraction_enabled:
+        raise HTTPException(503, 'Предложения памяти на стенде выключены')
+    rows = await ExtractionRepository(request.app.state.store).candidates(user.principal)
+    # Список предложений также фильтруется по свежей видимости сущностей.
+    visible = {v.id for v in await request.app.state.telemetry_service.fresh_vehicles(user.session, user.principal.tenant_id)}
+    result = []
+    for row in rows:
+        payload = json.loads(row['payload_json'])
+        if payload.get('vehicle_id') and payload['vehicle_id'] not in visible:
+            continue
+        if payload.get('anomaly_id') and not await request.app.state.store.get(user.principal.tenant_id, payload['anomaly_id'], visible):
+            continue
+        result.append({'id': row['id'], 'kind': row['kind'], 'payload': payload,
+                       'evidenceMessageId': row['evidence_message_id'], 'expiresAt': row['expires_at']})
+    await user.check()
+    return {'candidates': result}
+
+
+@router.post('/me/memory/candidates/{identifier}/{action}')
+async def review_memory(identifier: str, action: str, request: Request, user: User):
+    from ..memory.extraction import ExtractionRepository
+    from ..memory.resolver import official_matches
+    if action not in {'accept', 'reject'}:
+        raise HTTPException(404, 'Действие не найдено')
+    settings = request.app.state.settings
+    if not settings.memory_extraction_enabled:
+        raise HTTPException(503, 'Предложения памяти на стенде выключены')
+
+    async def validate(candidate):
+        if ((candidate.kind == 'alias' and not settings.memory_aliases_enabled) or
+            (candidate.kind == 'preference' and not settings.memory_preferences_enabled) or
+            (candidate.kind == 'investigation_note' and not settings.memory_investigations_enabled)):
+            raise HTTPException(503, 'Этот тип памяти на стенде выключен')
+        if candidate.vehicle_id:
+            vehicles = await request.app.state.telemetry_service.fresh_vehicles(user.session, user.principal.tenant_id)
+            visible = {v.id for v in vehicles}
+            if candidate.vehicle_id not in visible:
+                raise HTTPException(404, 'Машина недоступна')
+            if candidate.kind == 'alias' and any(v.id != candidate.vehicle_id for v in official_matches(vehicles, candidate.alias)):
+                raise HTTPException(409, 'Прозвище совпадает с другой машиной')
+            if candidate.anomaly_id:
+                record = await request.app.state.store.get(user.principal.tenant_id, candidate.anomaly_id, visible)
+                if not record or record.vehicle_id != candidate.vehicle_id:
+                    raise HTTPException(404, 'Событие недоступно')
+        await user.check()
+
+    await user.check()
+    try:
+        return await ExtractionRepository(request.app.state.store).review(user.principal, identifier, action == 'accept', validate)
+    except (MemoryNotFound, MemoryConflict, IdentityRejected) as error:
+        raise translate(error) from None

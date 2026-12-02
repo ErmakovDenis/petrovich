@@ -77,7 +77,7 @@ class AssistantIdentity(
         val s = settings()
         val record = runCatchingCancellable { read(s) }.getOrElse { return s.identityCiphertext.isNotEmpty() } ?: return false
         if (record.identity.expiresAt <= clock()) {
-            clear(s.identityCiphertext)
+            update { if (it.identityCiphertext == s.identityCiphertext) it.copy(identityCiphertext = "", identityNeedsRevocation = false) else it }
             return false
         }
         if (!s.identityNeedsRevocation && record.matches(s)) return false
@@ -86,7 +86,22 @@ class AssistantIdentity(
         return result.isFailure
     }
 
+    /** Проверка аккаунта выполняется автоматически при обращении к личной памяти. */
+    suspend fun ensureConnected(): Unit = mutex.withLock {
+        val s = settings()
+        if (s.demoMode || !s.assistantOnServer || s.userName.isBlank() || s.password.isEmpty() || s.schemaId.isBlank()) {
+            throw StandException("Сначала войдите в приложение и выберите схему")
+        }
+        val record = read(s)
+        if (record != null && record.matches(s) && !s.identityNeedsRevocation && record.identity.expiresAt > clock()) return@withLock
+        connectLocked(s.password, true, s.identityGeneration)
+    }
+
     suspend fun connect(password: String, consent: Boolean, expectedGeneration: Long): Unit = mutex.withLock {
+        connectLocked(password, consent, expectedGeneration)
+    }
+
+    private suspend fun connectLocked(password: String, consent: Boolean, expectedGeneration: Long) {
         if (!consent) throw StandException("Подтвердите согласие на проверку аккаунта стендом")
         if (password.isEmpty()) throw StandException("Введите пароль AutoGRAPH для подтверждения")
         var s = settings()

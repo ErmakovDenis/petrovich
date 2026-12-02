@@ -19,6 +19,8 @@ from .agent.llm import ChatCompletionsClient, LLMClient
 from .agent.loop import Agent
 from .agent.mail_tools import build_mail_tools
 from .agent.memory_tools import build_memory_tools
+from .agent.investigation_tools import build_investigation_tools
+from .memory.extraction import ExtractionRepository, ExtractionWorker
 from .agent.preference_tools import build_preference_tools
 from .agent.prompt import load_system_prompt
 from .agent.store_tools import build_store_tools
@@ -84,6 +86,8 @@ def build_tools(
         tools += build_memory_tools(AliasService(memory, resolver), settings.tool_max_vehicles)
     if memory is not None and settings.memory_preferences_enabled:
         tools += build_preference_tools(PreferenceService(memory))
+    if settings.memory_investigations_enabled:
+        tools += build_investigation_tools(settings, telemetry, store, resolver)
     if emails is not None:
         tools += build_mail_tools(settings, emails)
     for tool in tools:
@@ -176,11 +180,16 @@ def create_app(
                                                      lambda: breakers["predictive"].state == "closed")
         app.state.telegram_notifier = TelegramNotifier(settings, telegram_links, telegram_sessions, telemetry, store,
                                                        app.state.telegram_reports)
+        model = llm or ChatCompletionsClient(settings, client, breakers["llm"], metrics)
         app.state.agent = Agent(
-            llm or ChatCompletionsClient(settings, client, breakers["llm"], metrics),
+            model,
             tools if tools is not None else build_tools(settings, telemetry, checks, store, emails),
             settings.agent_max_iterations,
         )
+        extraction_task = None
+        app.state.memory_worker = ExtractionWorker(ExtractionRepository(store), model)
+        if settings.memory_extraction_enabled and background_loop:
+            extraction_task = asyncio.create_task(app.state.memory_worker.run_forever(), name="memory-extraction")
         task = None
         if settings.background_configured and background_loop:
             task = asyncio.create_task(background.run_forever(), name="background-scan")
@@ -189,6 +198,10 @@ def create_app(
         try:
             yield
         finally:
+            if extraction_task is not None:
+                extraction_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await extraction_task
             if task is not None:
                 task.cancel()
                 with suppress(asyncio.CancelledError):

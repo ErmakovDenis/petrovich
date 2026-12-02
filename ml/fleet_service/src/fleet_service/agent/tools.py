@@ -39,6 +39,8 @@ class ToolContext:
     preference_results: list[dict[str, Any]] = field(default_factory=list, repr=False)
     journal: Any | None = field(default=None, repr=False)
     read_only_recovery: bool = False
+    user_message: str = field(default="", repr=False)
+    operation_id: str = ""
 
 
 ToolHandler = Callable[[dict[str, Any], ToolContext], Awaitable[Any]]

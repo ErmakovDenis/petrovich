@@ -1,133 +1,168 @@
 package ru.petrovich.telemetry.ui.settings
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import androidx.compose.material3.Switch
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.*
 import ru.petrovich.telemetry.ServiceLocator
-import ru.petrovich.telemetry.data.AssistantIdentityState
 import ru.petrovich.telemetry.data.settings.AppSettings
 import ru.petrovich.telemetry.util.runCatchingCancellable
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
-/** Явное подключение личности: без автоматической отправки пароля и обещания ещё не реализованной памяти. */
+private fun preferenceLabel(key: String): String = when (key) {
+    "response_length" -> "Длина ответа"
+    "response_format" -> "Формат ответа"
+    "technical_detail" -> "Технические подробности"
+    "language" -> "Язык"
+    "preferred_terms" -> "Предпочитаемые названия"
+    "auto_extract_enabled" -> "Предложения памяти"
+    else -> key
+}
+
+private fun memoryValue(value: JsonElement): String = when (value.toString().trim('"')) {
+    "short" -> "Кратко"
+    "normal" -> "Обычно"
+    "detailed" -> "Подробно"
+    "prose" -> "Связный текст"
+    "bullets" -> "Список"
+    "conclusion_then_facts" -> "Вывод, затем факты"
+    "basic" -> "Основные сведения"
+    "advanced" -> "Расширенные сведения"
+    "ru" -> "Русский"
+    "true" -> "Включено"
+    "false" -> "Выключено"
+    else -> if (value is JsonObject) value.values.joinToString { it.jsonPrimitive.content } else value.toString()
+}
+
+private fun noteLabel(status: String): String = when (status) {
+    "observation" -> "Наблюдение"
+    "hypothesis" -> "Гипотеза"
+    "verified_reason" -> "Причина со свидетельством пользователя"
+    "action" -> "Выполненное действие"
+    else -> status
+}
+
+/** Доступ к памяти использует аккаунт приложения. */
 @Composable
 fun AssistantIdentitySection(settings: AppSettings) {
     val identity = ServiceLocator.assistantIdentity
     val scope = rememberCoroutineScope()
-    var password by remember(settings.identityGeneration) { mutableStateOf("") }
-    var consent by remember(settings.identityGeneration) { mutableStateOf(false) }
-    var state by remember { mutableStateOf(AssistantIdentityState()) }
+    var status by remember(settings.identityGeneration) { mutableStateOf("Для памяти достаточно войти в приложение и включить сохранение разговоров на сервере.") }
+    var entries by remember(settings.identityGeneration) { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
+    val clipboard = LocalClipboardManager.current
+    var extractionAvailable by remember(settings.identityGeneration) { mutableStateOf(false) }
+    var extractionEnabled by remember(settings.identityGeneration) { mutableStateOf(false) }
+    var candidates by remember(settings.identityGeneration) { mutableStateOf<JsonArray>(JsonArray(emptyList())) }
+    var exportJson by remember(settings.identityGeneration) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var message by remember(settings.identityGeneration) { mutableStateOf<String?>(null) }
-    var confirmForget by remember { mutableStateOf(false) }
-
-    LaunchedEffect(settings.identityCiphertext, settings.identityGeneration, settings.identityNeedsRevocation) {
-        while (true) {
-            state = identity.state()
-            delay(30_000)
-        }
-    }
-
-    fun action(block: suspend () -> String) {
+    fun action(block: suspend () -> Unit) {
         busy = true
-        message = null
         scope.launch {
             try {
-                runCatchingCancellable { block() }
-                    .onSuccess { message = it }.onFailure { message = it.message ?: "Не удалось изменить привязку" }
-                state = identity.state()
+                runCatchingCancellable { block() }.onFailure { status = it.message ?: "Память недоступна" }
             } finally { busy = false }
         }
     }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Личный профиль Петровича", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Привязка аккаунта для будущей памяти ассистента. Прозвища машин и история памяти пока недоступны.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        if (!state.pendingRevocation && settings.userName.isNotBlank()) {
-            Text("Аккаунт: ${settings.userName}. Схема: ${settings.schemaName.ifBlank { settings.schemaId }}", style = MaterialTheme.typography.bodySmall)
-        }
-        when {
-            state.error != null -> Text(state.error.orEmpty(), color = MaterialTheme.colorScheme.error)
-            state.pendingRevocation -> Text("Привязка отключена на устройстве. Отзыв на прежнем стенде повторится при доступной сети.")
-            state.connected -> Text("Привязка сохранена до " + Instant.ofEpochMilli(state.expiresAt!!).atZone(ZoneId.systemDefault())
-                .format(DateTimeFormatter.ofPattern("dd.MM HH:mm")))
-            else -> Text("Аккаунт не привязан. Обычный чат доступен без личного профиля.")
-        }
-        if (!state.connected && !state.pendingRevocation && state.error == null) {
-            OutlinedTextField(
-                value = password, onValueChange = { password = it }, singleLine = true,
-                enabled = !busy, modifier = Modifier.fillMaxWidth(), label = { Text("Подтвердите пароль AutoGRAPH") },
-                visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = consent, onCheckedChange = { consent = it }, enabled = !busy)
-                Text("Разрешаю передать пароль стенду ${settings.serverUrl} для проверки аккаунта. Стенд не сохраняет этот пароль.", style = MaterialTheme.typography.bodySmall)
+    suspend fun refresh() {
+        identity.ensureConnected()
+        val owner = identity.conversationScope()
+        val all = mutableListOf<Triple<String, String, String>>()
+        val pages = mutableListOf<JsonElement>()
+        var offset = 0
+        do {
+            val response = identity.personalRequest(owner, "GET", listOf("v2", "me", "memory"), query = mapOf("limit" to "100", "offset" to offset.toString()))
+            check(response.code == 200) { "Не удалось загрузить память (${response.code})" }
+            val data = Json.parseToJsonElement(response.body).jsonObject
+            pages += data
+            extractionAvailable = data["extractionAvailable"]?.jsonPrimitive?.booleanOrNull == true
+            extractionEnabled = data["autoExtractEnabled"]?.jsonPrimitive?.booleanOrNull == true
+            val notes = data["notes"]?.jsonArray ?: JsonArray(emptyList())
+            notes.forEach { item ->
+                val row = item.jsonObject
+                all += Triple("investigation_note", row.getValue("id").jsonPrimitive.content,
+                    noteLabel(row.getValue("status").jsonPrimitive.content) + ": " + row.getValue("note").jsonPrimitive.content)
             }
-            Button(enabled = !busy && consent && password.isNotEmpty() && settings.assistantOnServer &&
-                settings.userName.isNotBlank() && settings.schemaId.isNotBlank(), onClick = {
-                val suppliedPassword = password
-                val generation = settings.identityGeneration
-                password = ""
-                consent = false
-                action { identity.connect(suppliedPassword, consent = true, expectedGeneration = generation); "Аккаунт привязан" }
-            }) { Text("Подтвердить личность") }
-        }
-        if (state.connected) {
-            OutlinedButton(enabled = !busy, onClick = { action { identity.verify(); "Стенд подтвердил привязку" } }) {
-                Text("Проверить привязку")
+            val aliases = data.getValue("aliases").jsonArray
+            aliases.forEach { item ->
+                val row = item.jsonObject
+                all += Triple("alias", row.getValue("id").jsonPrimitive.content, "Прозвище: " + row.getValue("alias").jsonPrimitive.content)
             }
-        }
-        if (state.connected) TelegramIdentitySection(settings)
-        if (settings.identityCiphertext.isNotEmpty()) {
-            OutlinedButton(enabled = !busy, onClick = {
-                action { if (identity.disconnect()) "Привязка отключена; отзыв сохранён и будет повторён" else "Привязка отключена" }
-            }) { Text(if (state.pendingRevocation) "Повторить отзыв" else "Отключить привязку") }
-            if (state.error != null || state.pendingRevocation) {
-                TextButton(enabled = !busy, onClick = { confirmForget = true }) { Text("Удалить только с устройства") }
+            if (offset == 0) data.getValue("preferences").jsonArray.forEach { item ->
+                val row = item.jsonObject
+                all += Triple("preference", row.getValue("id").jsonPrimitive.content, preferenceLabel(row.getValue("key").jsonPrimitive.content) + ": " + memoryValue(row.getValue("value")))
             }
-        }
-        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            val hasMore = data["hasMore"]?.jsonPrimitive?.booleanOrNull == true
+            offset += 100
+        } while (hasMore)
+        val proposals = if (extractionAvailable) {
+            val response = identity.personalRequest(owner, "GET", listOf("v2", "me", "memory", "candidates"))
+            check(response.code == 200) { "Не удалось загрузить предложения памяти" }
+            Json.parseToJsonElement(response.body).jsonObject.getValue("candidates").jsonArray
+        } else JsonArray(emptyList())
+        check(owner == identity.conversationScope()) { "Аккаунт изменился" }
+        candidates = proposals
+        exportJson = buildJsonObject { put("pages", JsonArray(pages)); put("candidates", proposals) }.toString()
+        entries = all
+        status = if (all.isEmpty()) "Сохранённых записей пока нет" else "Сохранённые записи памяти"
     }
-    if (confirmForget) AlertDialog(
-        onDismissRequest = { confirmForget = false },
-        title = { Text("Удалить локальную привязку?") },
-        text = { Text("Стенд не подтвердил отзыв. Его ключ доступа может действовать до исходного срока — не более часа после выдачи. После удаления повторить отзыв с устройства не получится.") },
-        confirmButton = { TextButton(onClick = {
-            confirmForget = false
-            action { identity.forgetLocally(); "Локальные данные удалены; отзыв на стенде не подтверждён" }
-        }) { Text("Удалить с устройства") } },
-        dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Отмена") } },
-    )
+    Column {
+        Text("Память ассистента")
+        Text(status)
+        OutlinedButton(enabled = !busy && settings.assistantOnServer, onClick = { action { refresh() } }) { Text("Показать память") }
+        if (exportJson.isNotEmpty()) OutlinedButton(enabled = !busy, onClick = {
+            clipboard.setText(AnnotatedString(exportJson))
+            status = "Экспорт памяти скопирован в буфер обмена (JSON)"
+        }) { Text("Экспорт памяти") }
+        if (extractionAvailable) {
+            Text("Предлагать память из новых сообщений. Каждую запись нужно подтвердить; для этого текст сообщения обрабатывает модель.")
+            Switch(checked = extractionEnabled, enabled = !busy, onCheckedChange = { enabled ->
+                action {
+                    identity.ensureConnected()
+                    val owner = identity.conversationScope()
+                    val response = identity.personalRequest(owner, "PATCH", listOf("v2", "me", "memory"),
+                        buildJsonObject { put("autoExtractEnabled", enabled) }.toString())
+                    check(response.code == 200) { "Не удалось изменить настройку памяти" }
+                    refresh()
+                }
+            })
+        }
+        candidates.forEach { item ->
+            val row = item.jsonObject
+            val id = row.getValue("id").jsonPrimitive.content
+            val payload = row.getValue("payload").jsonObject
+            Text("Предложение: " + when (row.getValue("kind").jsonPrimitive.content) {
+                "alias" -> "прозвище «${payload["alias"]?.jsonPrimitive?.content}» для ${payload["vehicle_id"]?.jsonPrimitive?.content}"
+                "preference" -> preferenceLabel(payload.getValue("key").jsonPrimitive.content) + ": " + memoryValue(payload.getValue("value"))
+                else -> payload["note"]?.jsonPrimitive?.content.orEmpty()
+            })
+            Text("Источник: «${payload["evidence"]?.jsonPrimitive?.content.orEmpty()}»")
+            listOf("accept" to "Сохранить", "reject" to "Отклонить").forEach { (verb, label) ->
+                OutlinedButton(enabled = !busy, onClick = {
+                    action {
+                        identity.ensureConnected()
+                        val owner = identity.conversationScope()
+                        val response = identity.personalRequest(owner, "POST", listOf("v2", "me", "memory", "candidates", id, verb), "{}")
+                        check(response.code == 200) { if (response.code == 409) "Есть конфликт с сохранённой записью. Удалите прежнюю запись или отклоните предложение." else "Не удалось обработать предложение" }
+                        refresh()
+                    }
+                }) { Text(label) }
+            }
+        }
+        entries.forEach { (kind, id, label) ->
+            Text(label)
+            OutlinedButton(enabled = !busy, onClick = {
+                action {
+                    identity.ensureConnected()
+                    val owner = identity.conversationScope()
+                    val result = identity.personalRequest(owner, "DELETE", listOf("v2", "me", "memory", kind, id))
+                    check(result.code == 204) { "Не удалось удалить запись (${result.code})" }
+                    refresh()
+                }
+            }) { Text("Удалить запись") }
+        }
+    }
 }

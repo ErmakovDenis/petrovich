@@ -23,6 +23,7 @@ from ..store.db import (
     memory_preference_operations as PO,
     conversation_turns as CT,
     conversation_tool_calls as CJ,
+    investigation_notes as N,
     memory_candidates as K,
     memory_outbox as O,
     principal_scopes as PS,
@@ -290,6 +291,8 @@ class MemoryRepository:
             )
             conn.execute(update(C).where(C.c.id == conversation_id).values(style_overrides="{}"))
             message_ids = select(M.c.id).where(M.c.conversation_id == conversation_id)
+            conn.execute(update(N).where(N.c.tenant_id == principal.tenant_id, N.c.author_id == principal.principal_id,
+                N.c.source_message_id.in_(message_ids)).values(note='', deleted_at=at, updated_at=at))
             conn.execute(
                 update(K)
                 .where(owner(K, principal), K.c.evidence_message_id.in_(message_ids))
@@ -529,10 +532,16 @@ class MemoryRepository:
             .first()
         )
         at = self._clock()
+        if key == "auto_extract_enabled" and value is True and (row is None or row["value_json"] != "true"):
+            # Согласие действует только на будущие события, даже если часы совпали или были переведены.
+            conn.execute(update(O).where(owner(O, principal), O.c.state.in_(["pending", "processing"]))
+                         .values(state="cancelled", lease_token=None))
+            conn.execute(update(K).where(owner(K, principal), K.c.status == "pending")
+                         .values(status="rejected", payload_json="{}"))
         if row:
             if row["value_json"] == encoded:
                 if key == "auto_extract_enabled" and value is False:
-                    self._invalidate(conn, principal, "preference")
+                    self._invalidate(conn, principal, "all")
                 return row["id"]
             identifier = row["id"]
             conn.execute(
@@ -556,7 +565,7 @@ class MemoryRepository:
                 )
             )
         if key == "auto_extract_enabled" and value is False:
-            self._invalidate(conn, principal, "preference")
+            self._invalidate(conn, principal, "all")
         self._audit(conn, principal, "set", "preference", identifier, at)
         return identifier
 
@@ -645,7 +654,7 @@ class MemoryRepository:
                             version=1,
                         )
                     )
-                    self._invalidate(conn, principal, "preference")
+                    self._invalidate(conn, principal, "all" if key == "auto_extract_enabled" else "preference")
                     self._audit(conn, principal, "delete", "preference", identifier, at)
             version = conn.execute(select(U.c.version).where(U.c.id == identifier)).scalar_one()
             conn.execute(
@@ -703,14 +712,15 @@ class MemoryRepository:
         if kind == "preference":
             values["version"] = U.c.version + 1
         conn.execute(update(table).where(table.c.id == identifier).values(**values))
-        self._invalidate(conn, principal, kind)
+        self._invalidate(conn, principal, "all" if kind == "preference" and row["key"] == "auto_extract_enabled" else kind)
+        conn.execute(update(K).where(owner(K, principal), K.c.target_id == identifier).values(status='deleted', payload_json='{}'))
         self._audit(conn, principal, "delete", kind, identifier, at)
 
     def _invalidate(self, conn, principal, kind):
         candidate_kind = "alias" if kind == "alias" else "preference"
         conn.execute(
             update(K)
-            .where(owner(K, principal), K.c.kind == candidate_kind)
+            .where(owner(K, principal), K.c.status == "pending" if kind == "all" else K.c.kind == candidate_kind)
             .values(status="rejected", payload_json="{}")
         )
         conn.execute(

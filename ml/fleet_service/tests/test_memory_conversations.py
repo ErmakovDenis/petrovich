@@ -528,3 +528,24 @@ def test_revalidation_uses_canonical_schema_and_same_principal(make_client):
         h = {**headers(bound), "X-Schema-Id": " " + bound["tenantId"] + " "}
         response = client.post("/v2/chat", headers=h, json=question())
         assert response.status_code == 200, response.text
+
+
+def test_memory_management_is_owned_and_deletion_is_idempotent(make_client):
+    from fleet_service.identity.principal import Principal
+
+    with make_client(config(memory_aliases_enabled=True, memory_preferences_enabled=True)) as client:
+        bound = enroll(client)
+        principal = Principal(bound["tenantId"], bound["principalId"], frozenset({bound["tenantId"]}))
+        repo = MemoryRepository(client.app.state.store)
+        alias_id = asyncio.run(repo.set_alias(principal, "Рабочий", "veh-1"))
+        response = client.get("/v2/me/memory", headers=headers(bound))
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["aliases"] == [{"id": alias_id, "alias": "Рабочий", "vehicleId": "veh-1"}]
+        other = enroll(client, name="Иван")
+        path = f"/v2/me/memory/alias/{alias_id}"
+        assert client.delete(path, headers=headers(other)).status_code == 404
+        assert client.delete(path, headers=headers(bound)).status_code == 204
+        assert client.delete(path, headers=headers(bound)).status_code == 204
+        assert client.get("/v2/me/memory", headers=headers(bound)).json()["aliases"] == []
+        assert client.get("/v2/me/memory").status_code == 401

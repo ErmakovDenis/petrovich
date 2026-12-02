@@ -231,4 +231,31 @@ class AssistantIdentityTest {
         changeDuringPair = { change { it.copy(userName = "Иван") } }
         assertTrue(runCatching { manager().personalRequest(owner, "POST", listOf("v2", "chat"), "{}", emptyMap()) }.isFailure)
     }
+
+    @Test fun automaticConnectionReusesValidCredential() = runTest {
+        val identity = manager()
+        identity.ensureConnected()
+        identity.ensureConnected()
+        assertEquals(1, bindCalls)
+        assertTrue(identity.state().connected)
+    }
+
+    @Test fun automaticConnectionRejectsDemoAndMissingLogin() = runTest {
+        settings = settings.copy(demoMode = true)
+        try { manager().ensureConnected(); fail("Демо не даёт доступа") } catch (_: StandException) { }
+        settings = settings.copy(demoMode = false, password = "")
+        try { manager().ensureConnected(); fail("Нужен вход") } catch (_: StandException) { }
+        assertEquals(0, bindCalls)
+    }
+
+    @Test fun expirationKeepsConversationPointer() = runTest {
+        val identity = manager()
+        identity.ensureConnected()
+        identity.saveConversation(identity.conversationScope(), "pending")
+        val saved = settings.conversationCiphertext
+        now = issued.expiresAt
+        identity.cleanupIfNeeded()
+        assertEquals(saved, settings.conversationCiphertext)
+        assertTrue(settings.identityCiphertext.isEmpty())
+    }
 }

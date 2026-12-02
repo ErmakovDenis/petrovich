@@ -213,7 +213,7 @@ object ServiceLocator {
 
     val durableChatAgent by lazy {
         DurableChatAgent(
-            scope = { assistantIdentity.conversationScope() }, load = { assistantIdentity.loadConversation() },
+            scope = { assistantIdentity.ensureConnected(); assistantIdentity.conversationScope() }, load = { assistantIdentity.loadConversation() },
             save = { owner, value -> assistantIdentity.saveConversation(owner, value) },
             call = { owner, method, path, body, query -> assistantIdentity.personalRequest(owner, method, path, body, query) },
             allowEmail = { settings.current().emailsOnServer },
