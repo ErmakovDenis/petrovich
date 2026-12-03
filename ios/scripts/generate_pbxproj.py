@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,7 +179,9 @@ def main() -> None:
             w("\t\t\tSWIFT_VERSION = 5.9;")
         else:
             w("\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;")
-            w("\t\t\tCODE_SIGN_ENTITLEMENTS = Petrovich/Resources/Petrovich.entitlements;")
+            entitlements = "Petrovich.Debug.entitlements" if name == "Debug" else "Petrovich.entitlements"
+            w(f"\t\t\tCODE_SIGN_ENTITLEMENTS = Petrovich/Resources/{entitlements};")
+            w('\t\t\tSWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DISABLE_APNS";')
             w("\t\t\tCODE_SIGN_STYLE = Automatic;")
             w("\t\t\tCURRENT_PROJECT_VERSION = 1;")
             w("\t\t\tGENERATE_INFOPLIST_FILE = NO;")
@@ -228,6 +231,12 @@ def main() -> None:
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(text + "\n")
+    scheme_path = OUT.parent / "xcshareddata" / "xcschemes" / "Petrovich Local.xcscheme"
+    if scheme_path.exists():
+        scheme = ET.parse(scheme_path)
+        for ref in scheme.iter("BuildableReference"):
+            ref.set("BlueprintIdentifier", native_target)
+        scheme.write(scheme_path, encoding="UTF-8", xml_declaration=True)
     print(f"Wrote {OUT} ({len(swift)} swift files)")
 
 

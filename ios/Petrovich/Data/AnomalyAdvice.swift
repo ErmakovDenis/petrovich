@@ -92,7 +92,11 @@ extension Anomaly {
 
     /// Пункты «Что проверить» — до 3 предложений, как Android `WhatToCheckBlock`.
     var advicePoints: [String] {
-        Array(advice.split(separator: /(?<=[.!?])\s+/).prefix(3)).map(String.init)
+        advice
+            .replacingOccurrences(of: #"(?<=[.!?])\s+"#, with: "\n", options: .regularExpression)
+            .split(separator: "\n")
+            .prefix(3)
+            .map(String.init)
     }
 }
 

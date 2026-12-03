@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CryptoKit
 
 @MainActor
@@ -1263,10 +1264,10 @@ final class FleetRepository: ObservableObject {
     // MARK: - Demo
 
     static let demoVehicles: [Vehicle] = [
-        Vehicle(id: "1", name: "Газ Соболь", plate: "Н184ОМ196", group: "Лёгкие"),
-        Vehicle(id: "2", name: "LADA Гранта", plate: "С504НР196", group: "Легковые"),
-        Vehicle(id: "3", name: "Нива", plate: "Х814МН196", group: "Легковые"),
-        Vehicle(id: "4", name: "УТМ-17", plate: "В530ЕР186", group: "Спец"),
+        Vehicle(id: "1", name: "Газ Соболь", group: "Лёгкие", plate: "Н184ОМ196"),
+        Vehicle(id: "2", name: "LADA Гранта", group: "Легковые", plate: "С504НР196"),
+        Vehicle(id: "3", name: "Нива", group: "Легковые", plate: "Х814МН196"),
+        Vehicle(id: "4", name: "УТМ-17", group: "Спец", plate: "В530ЕР186"),
     ]
 
     static var demoAnomalies: [Anomaly] {

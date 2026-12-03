@@ -305,9 +305,9 @@ struct TelemetryTableView: View {
                             let marked = isMarked(col.parameter.name, at: table.timestamps[i])
                             cell(
                                 value.map(format) ?? "—",
+                                bold: marked,
                                 width: 110,
-                                color: marked ? c.high : c.ink,
-                                bold: marked
+                                color: marked ? c.high : c.ink
                             )
                         }
                     }

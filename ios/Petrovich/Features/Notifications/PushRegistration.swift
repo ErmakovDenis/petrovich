@@ -13,6 +13,14 @@ final class PushRegistration: ObservableObject {
     private var tokenObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
 
+    private var remoteNotificationsEnabled: Bool {
+        #if DISABLE_APNS
+        return false
+        #else
+        return true
+        #endif
+    }
+
     init(settings: AppSettings, fleet: FleetRepository? = nil) {
         self.settings = settings
         self.fleet = fleet
@@ -46,8 +54,10 @@ final class PushRegistration: ObservableObject {
             let ok = try await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .badge, .sound])
             isAuthorized = ok
-            statusText = ok ? "Разрешение получено — регистрируем устройство" : "Уведомления запрещены"
-            if ok {
+            statusText = ok
+                ? (remoteNotificationsEnabled ? "Разрешение получено — регистрируем устройство" : "Локальные уведомления разрешены")
+                : "Уведомления запрещены"
+            if ok && remoteNotificationsEnabled {
                 UIApplication.shared.registerForRemoteNotifications()
             }
         } catch {
@@ -58,19 +68,21 @@ final class PushRegistration: ObservableObject {
     func refreshAuthorization() async {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         isAuthorized = settings.authorizationStatus == .authorized
-        if isAuthorized {
+        if isAuthorized && remoteNotificationsEnabled {
             UIApplication.shared.registerForRemoteNotifications()
         }
     }
 
     /// Повторная отправка сохранённого APNs-токена на стенд после логина / resume.
     func syncStoredTokenIfNeeded() async {
+        guard remoteNotificationsEnabled else { return }
         let token = settings.apnsDeviceToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return }
         await registerOnStand(token: token)
     }
 
     private func registerOnStand(token: String) async {
+        guard remoteNotificationsEnabled else { return }
         guard !settings.sessionToken.isEmpty else {
             statusText = "Токен сохранён локально; на стенд отправим после входа"
             return
