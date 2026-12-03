@@ -135,6 +135,7 @@ struct ProblemsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Проблемы")

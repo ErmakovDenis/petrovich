@@ -102,7 +102,9 @@ struct TelemetryCategoryView: View {
                             Text(selected?.listName ?? "Машина")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(c.ink)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.85)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(selected?.group ?? "выберите из парка")
                                 .font(.caption)
                                 .foregroundStyle(c.muted)
@@ -284,29 +286,29 @@ struct TelemetryTableView: View {
         ScrollView([.horizontal, .vertical]) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
-                    cell("Время", bold: true, width: 110, align: .leading)
+                    cell("Время", bold: true, width: 88, align: .leading)
                     ForEach(table.columns, id: \.parameter.name) { col in
-                        cell(col.parameter.caption, bold: true, width: 110)
+                        cell(col.parameter.caption, bold: true, width: columnWidth(for: col.parameter.caption))
                     }
                 }
                 .background(c.surface2)
                 HStack(spacing: 0) {
-                    cell("мин / ср / макс", width: 110, align: .leading)
+                    cell("мин / ср / макс", width: 88, align: .leading)
                     ForEach(table.columns, id: \.parameter.name) { col in
-                        cell(statsText(col.values), width: 110)
+                        cell(statsText(col.values), width: columnWidth(for: col.parameter.caption))
                     }
                 }
                 .background(c.surface)
                 ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, i in
                     HStack(spacing: 0) {
-                        cell(shortTime(table.timestamps[i]), width: 110, align: .leading)
+                        cell(shortTime(table.timestamps[i]), width: 88, align: .leading)
                         ForEach(table.columns, id: \.parameter.name) { col in
                             let value = col.values.indices.contains(i) ? col.values[i] : nil
                             let marked = isMarked(col.parameter.name, at: table.timestamps[i])
                             cell(
                                 value.map(format) ?? "—",
                                 bold: marked,
-                                width: 110,
+                                width: columnWidth(for: col.parameter.caption),
                                 color: marked ? c.high : c.ink
                             )
                         }
@@ -315,6 +317,7 @@ struct TelemetryTableView: View {
                 }
             }
             .padding(.horizontal, 8)
+            .petrovichTabScrollInset()
         }
     }
 
@@ -326,6 +329,10 @@ struct TelemetryTableView: View {
         }
     }
 
+    private func columnWidth(for caption: String) -> CGFloat {
+        caption.count > 18 ? 140 : (caption.count > 12 ? 120 : 110)
+    }
+
     private func cell(
         _ text: String,
         bold: Bool = false,
@@ -334,9 +341,11 @@ struct TelemetryTableView: View {
         color: Color? = nil
     ) -> some View {
         Text(text)
-            .font(bold ? .caption.weight(.semibold) : .caption)
+            .font(bold ? .caption2.weight(.semibold) : .caption)
             .foregroundStyle(color ?? c.ink)
-            .lineLimit(1)
+            .lineLimit(bold ? 2 : 1)
+            .multilineTextAlignment(align)
+            .minimumScaleFactor(0.75)
             .frame(width: width, alignment: align == .leading ? .leading : .trailing)
             .padding(.vertical, 6)
             .padding(.horizontal, 4)
@@ -378,6 +387,7 @@ struct TelemetryChartsView: View {
                         Text(col.parameter.caption + (col.parameter.unit.map { ", \($0)" } ?? ""))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(c.ink)
+                            .fixedSize(horizontal: false, vertical: true)
                         if let last = present.last {
                             let markers = markerCount(for: col.parameter.name)
                             Text(
@@ -388,6 +398,7 @@ struct TelemetryChartsView: View {
                             )
                             .font(.caption)
                             .foregroundStyle(c.muted)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         TelemetryLineChart(
                             values: col.values,
@@ -401,6 +412,7 @@ struct TelemetryChartsView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
     }
 
@@ -451,9 +463,19 @@ struct TelemetryLineChart: View {
             GeometryReader { geo in
                 let chartH = geo.size.height
                 let present = values.compactMap { $0 }
-                let minV = present.min() ?? 0
-                let maxV = present.max() ?? 1
-                let span = max(maxV - minV, 0.01)
+                let rawMin = present.min() ?? 0
+                let rawMax = present.max() ?? 1
+                // Плоская серия (все 0 / все 1 / константа) — иначе линия липнет к низу.
+                let (minV, span): (Double, Double) = {
+                    let diff = rawMax - rawMin
+                    if diff < 1e-6 {
+                        let mid = rawMin
+                        let half = max(abs(mid) * 0.05 + 0.5, 0.5)
+                        return (mid - half, half * 2)
+                    }
+                    let pad = diff * 0.08
+                    return (rawMin - pad, diff + pad * 2)
+                }()
                 ZStack {
                     Path { path in
                         var started = false

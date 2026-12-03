@@ -97,6 +97,7 @@ struct ParkView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Парк")

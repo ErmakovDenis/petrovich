@@ -8,10 +8,13 @@ struct WidgetSummaryCard: View {
     let items: [DailyVehicleStats]
     let metric: (DailyVehicleStats) -> Double
     var dayCount: Int? = nil
+    var rangeEnd: Date = Date()
     var widgetKind: HomeWidgetKind? = nil
 
     var body: some View {
-        let result = WidgetStatsMath.total(items: items, period: period, dayCount: dayCount, metric: metric)
+        let result = WidgetStatsMath.total(
+            items: items, period: period, dayCount: dayCount, rangeEnd: rangeEnd, metric: metric
+        )
         NavigationLink {
             WidgetDetailView(
                 title: title,
@@ -20,22 +23,35 @@ struct WidgetSummaryCard: View {
                 items: items,
                 metric: metric,
                 dayCount: dayCount,
+                rangeEnd: rangeEnd,
                 widgetKind: widgetKind
             )
         } label: {
             SurfaceCard {
-                HStack {
-                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(c.ink)
-                    Spacer()
-                    Text(period.title.lowercased()).font(.caption).foregroundStyle(c.muted)
+                HStack(alignment: .top, spacing: 8) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Text(period.title.lowercased())
+                        .font(.caption)
+                        .foregroundStyle(c.muted)
+                        .lineLimit(1)
                 }
                 Text(format(result.value))
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 if let change = result.changePercent {
                     Text(WidgetStatsMath.formatChangePercent(change))
                         .font(.caption)
                         .foregroundStyle(change >= 0 ? c.med : c.ok)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
                 }
                 MiniBarChart(points: result.points, baseline: WidgetStatsMath.usualDaily(points: result.points, changePercent: result.changePercent))
                     .frame(height: 56)
@@ -67,6 +83,7 @@ struct WidgetDetailView: View {
     let items: [DailyVehicleStats]
     let metric: (DailyVehicleStats) -> Double
     var dayCount: Int? = nil
+    var rangeEnd: Date = Date()
     var widgetKind: HomeWidgetKind? = nil
     @State private var selected = 0
     @State private var customFrom = Calendar.current.date(byAdding: .day, value: -13, to: Date()) ?? Date()
@@ -82,8 +99,17 @@ struct WidgetDetailView: View {
         return reportsPeriod.dayCount
     }
 
+    private var activeRangeEnd: Date {
+        if period == .custom || reportsPeriod.shiftedFrom != nil {
+            return reportsPeriod.effectiveTo
+        }
+        return rangeEnd
+    }
+
     var body: some View {
-        let result = WidgetStatsMath.total(items: activeItems, period: period, dayCount: activeDayCount, metric: metric)
+        let result = WidgetStatsMath.total(
+            items: activeItems, period: period, dayCount: activeDayCount, rangeEnd: activeRangeEnd, metric: metric
+        )
         let points = result.points
         let baseline = WidgetStatsMath.usualDaily(points: points, changePercent: result.changePercent)
         ScrollView {
@@ -199,6 +225,7 @@ struct WidgetDetailView: View {
                                         .foregroundStyle(c.faint)
                                 }
                             }
+                            .buttonStyle(.plain)
                             .padding(.vertical, 4)
                             if i < ranking.count - 1 { Divider() }
                         }
@@ -219,6 +246,7 @@ struct WidgetDetailView: View {
                             .background(c.accent)
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                     if widgetKind != nil {
                         SoftButton(title: removed ? "Убрано" : "Убрать", enabled: !removed) {
                             if let kind = widgetKind {
@@ -231,6 +259,7 @@ struct WidgetDetailView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle(title)
@@ -298,8 +327,7 @@ struct WidgetDetailView: View {
     }
 
     private var vehicleRanking: [(id: String, name: String, value: Double)] {
-        let days = Set(activeItems.map(\.day)).sorted()
-        let window = Array(days.suffix(activeDayCount))
+        let window = Set(WidgetStatsMath.calendarDayKeys(ending: activeRangeEnd, count: activeDayCount))
         let rows = activeItems.filter { window.contains($0.day) }
         var sums: [String: (id: String, name: String, value: Double)] = [:]
         for row in rows {
@@ -365,9 +393,11 @@ struct ChartAxisLabels: View {
     let selected: Int
 
     var body: some View {
+        let step = points.count > 14 ? max(1, points.count / 7) : (points.count > 10 ? 2 : 1)
         HStack(spacing: 2) {
             ForEach(Array(points.enumerated()), id: \.offset) { i, p in
-                Text(p.label)
+                let show = i == selected || i == 0 || i == points.count - 1 || i % step == 0
+                Text(show ? p.label : " ")
                     .font(.system(size: points.count >= 10 ? 9 : 11))
                     .multilineTextAlignment(.center)
                     .lineLimit(2)

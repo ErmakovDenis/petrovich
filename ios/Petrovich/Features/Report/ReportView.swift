@@ -119,6 +119,7 @@ struct ReportView: View {
                         .foregroundStyle(c.accent)
                         .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.plain)
 
                 NavigationLink {
                     ChatView(seed: "Разбери доклад за последние сутки")
@@ -131,8 +132,10 @@ struct ReportView: View {
                         .background(c.ink)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Доклад на \(settings.reportTime)")
