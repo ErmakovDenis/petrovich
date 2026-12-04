@@ -4,6 +4,7 @@ import pytest
 
 from fleet_service.limits import (
     AdmissionLimiter,
+    Limits,
     Overloaded,
     RateLimited,
     TokenBuckets,
@@ -205,3 +206,28 @@ async def test_cancelled_waiter_does_not_leak_a_slot():
     held.release()  # повторное освобождение ничего не меняет
     assert limiter.active == 0 and limiter.waiting == 0
     (await limiter.acquire()).release()
+
+
+def test_defer_background_heavy_when_interactive_waits():
+    loop = asyncio.new_event_loop()
+    try:
+        limits = Limits(
+            chat_rate=TokenBuckets(1, 1),
+            chat=AdmissionLimiter("chat", 1, 1),
+            telemetry=AdmissionLimiter("telemetry", 2, 2),
+            scan=AdmissionLimiter("scan", 1, 1),
+            autograph=UpstreamLimiter("autograph", 2, 4),
+            predictive=UpstreamLimiter("predictive", 1, 1),
+        )
+        assert not limits.defer_background_heavy()
+        limits.autograph._waiters.append(loop.create_future())  # noqa: SLF001 — тест давления
+        assert limits.defer_background_heavy()
+        limits.autograph._waiters.clear()  # noqa: SLF001
+        assert not limits.defer_background_heavy()
+        limits.telemetry.active = 2
+        assert limits.defer_background_heavy()
+        limits.telemetry.active = 0
+        limits.telemetry._waiters.append(loop.create_future())  # noqa: SLF001
+        assert limits.defer_background_heavy()
+    finally:
+        loop.close()

@@ -231,7 +231,7 @@ final class AppSettings: ObservableObject {
         let keys = homeWidgetLayout.split(separator: ",").map(String.init)
         let parsed = keys.compactMap { HomeWidgetKind(rawValue: $0) }
         return parsed.isEmpty
-            ? defaultHomeWidgetLayout.split(separator: ",").compactMap { HomeWidgetKind(rawValue: String($0)) }
+            ? Self.defaultHomeWidgetLayout.split(separator: ",").compactMap { HomeWidgetKind(rawValue: String($0)) }
             : parsed
     }
 
@@ -253,8 +253,9 @@ final class AppSettings: ObservableObject {
     init() {
         onboarded = defaults.bool(forKey: Keys.onboarded)
         demoMode = defaults.bool(forKey: Keys.demoMode)
-        userName = defaults.string(forKey: Keys.userName) ?? ""
-        password = userName.isEmpty ? nil : KeychainStore.password(account: userName)
+        let savedUserName = defaults.string(forKey: Keys.userName) ?? ""
+        userName = savedUserName
+        password = savedUserName.isEmpty ? nil : KeychainStore.password(account: savedUserName)
         schemaId = defaults.string(forKey: Keys.schemaId) ?? ""
         schemaName = defaults.string(forKey: Keys.schemaName) ?? ""
         sessionToken = defaults.string(forKey: Keys.sessionToken) ?? ""

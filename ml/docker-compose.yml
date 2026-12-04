@@ -26,6 +26,9 @@ services:
     # активного режима (OpenRouter или шлюз GigaChat), без повторов.
     environment:
       FS_LLM_PROXY_URL: ${FS_LLM_PROXY_URL-http://llm_proxy:4000}
+    # Один процесс uvicorn (см. Dockerfile): лимиты очередей in-process. Память — потолок от OOM-kill под пиком
+    # GetTripTables; при нехватке смотрите dmesg/OOM и поднимите FLEET_SERVICE_MEMORY (ml/.env).
+    mem_limit: ${FLEET_SERVICE_MEMORY:-1536m}
     depends_on:
       predictive_antifraud:
         condition: service_started

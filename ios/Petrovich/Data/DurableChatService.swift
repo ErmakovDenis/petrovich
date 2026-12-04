@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 struct DurableChatRequest: Encodable {
     var conversationId: String?

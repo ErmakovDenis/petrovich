@@ -9,6 +9,7 @@ struct VehicleDetailView: View {
     @State private var customFrom = Calendar.current.date(byAdding: .day, value: -13, to: Date()) ?? Date()
     @State private var customTo = Date()
     @State private var periodLive: VehicleLiveStats?
+    @State private var periodStand: VehiclePeriodTotals?
     @State private var periodLoading = false
     @State private var periodError: String?
 
@@ -72,7 +73,11 @@ struct VehicleDetailView: View {
         )
     }
 
+    /// Как Android `VehicleCardScreen`: для ≥36 ч предпочитаем суммы стенда (совпадают с виджетами).
     private var displayStats: (fuel: Double?, idle: Double?, mileage: Double?, refuels: Int?) {
+        if let stand = periodStand {
+            return (stand.fuelL, stand.idleHours, stand.mileageKm, stand.refuels)
+        }
         if let live = periodLive {
             return (live.fuelUsedL, live.idleHours, live.mileageKm, live.refuels)
         }
@@ -221,6 +226,7 @@ struct VehicleDetailView: View {
                             Text("Данные").font(.caption).foregroundStyle(c.muted)
                         }
                     }
+                    .buttonStyle(.plain)
                     NavigationLink {
                         TelemetryCategoryView(mode: .charts, initialVehicleId: vehicle.id)
                     } label: {
@@ -229,6 +235,7 @@ struct VehicleDetailView: View {
                             Text("Линии").font(.caption).foregroundStyle(c.muted)
                         }
                     }
+                    .buttonStyle(.plain)
                 }
 
                 NavigationLink {
@@ -245,6 +252,7 @@ struct VehicleDetailView: View {
                         }
                     }
                 }
+                .buttonStyle(.plain)
 
                 NavigationLink {
                     ChatView(
@@ -260,6 +268,7 @@ struct VehicleDetailView: View {
                         .background(c.accent)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                .buttonStyle(.plain)
 
                 if !related.isEmpty {
                     SectionLabel(text: "Проблемы")
@@ -288,6 +297,7 @@ struct VehicleDetailView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle(vehicle.resolvedPlate ?? vehicle.name)
@@ -303,6 +313,8 @@ struct VehicleDetailView: View {
     private func reloadPeriodMetrics() async {
         periodLoading = true
         periodError = nil
+        periodStand = nil
+        periodLive = nil
         defer { periodLoading = false }
         let to: Date
         let from: Date
@@ -327,6 +339,9 @@ struct VehicleDetailView: View {
         if period != .custom {
             await fleet.loadWidgetStats(period: period == .day ? .week : period)
         }
+        // Стенд для ≥36 ч — те же цифры, что в виджетах (Android loadVehiclePeriodTotals).
+        periodStand = fleet.loadVehiclePeriodTotals(vehicleId: vehicle.id, from: from, to: to)
+        if periodStand != nil { return }
         do {
             let tel = try await fleet.loadTelemetry(vehicle: vehicle, from: from, to: to)
             periodLive = VehicleLiveStatsMath.compute(tel)

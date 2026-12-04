@@ -29,4 +29,14 @@ enum EventKinds {
     static var allKindIds: [String] {
         byCategory.values.flatMap { $0.map(\.id) }
     }
+
+    /// Человеческий заголовок по kind slug (`data_gap` → «Пропуск данных»).
+    static func title(for kind: String) -> String? {
+        for kinds in byCategory.values {
+            if let hit = kinds.first(where: { $0.id == kind }) {
+                return hit.title
+            }
+        }
+        return nil
+    }
 }

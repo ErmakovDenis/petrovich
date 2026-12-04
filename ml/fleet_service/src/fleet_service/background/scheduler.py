@@ -24,7 +24,7 @@ from datetime import UTC, datetime, time as datetime_time, timedelta
 from ..autograph.client import AutoGraphClient
 from ..autograph.errors import AutoGraphUnavailable, LoginRejected, SessionInvalid
 from ..config import Settings
-from ..limits import background_priority
+from ..limits import Limits, background_priority
 from ..schemas.contract import Vehicle
 from ..schemas.store import FeedSource
 from ..store.repository import AnomalyRepository, to_local
@@ -66,17 +66,23 @@ class _Owner:
 
 class BackgroundScanner:
     def __init__(self, settings: Settings, telemetry: TelemetryService, client: AutoGraphClient, scans: ScanService,
-                 store: AnomalyRepository, access: AccessRepository, clock: Callable[[], datetime] = utc_now):
-        """[clock] — текущее время UTC без пояса (в тестах — подставное)."""
+                 store: AnomalyRepository, access: AccessRepository, limits: Limits | None = None,
+                 clock: Callable[[], datetime] = utc_now):
+        """[clock] — текущее время UTC без пояса (в тестах — подставное). [limits] — чтобы не стартовать
+        GetTripTables, пока интерактив ждёт слот AutoGRAPH / телеметрии."""
         self._settings = settings
         self._telemetry = telemetry
         self._client = client
         self._scans = scans
         self._store = store
         self._access = access
+        self._limits = limits
         self.clock = clock
         self._limit = asyncio.Semaphore(settings.background_concurrency)
         self._running = asyncio.Lock()
+
+    def _defer_heavy(self) -> bool:
+        return self._limits is not None and self._limits.defer_background_heavy()
 
     async def run_forever(self) -> None:
         interval = self._settings.background_interval_minutes * 60
@@ -232,6 +238,11 @@ class BackgroundScanner:
                     result = await self._scans.scan_vehicle_feed(schema_id, vehicle_id, feed.get(vehicle_id, []),
                                                                  offset)
                 elif use_rules:
+                    # Интерактив впереди: не копить GetTripTables, пока ждут пользователи.
+                    if self._defer_heavy():
+                        log.info("фоновая проверка: машина %s — GetTripTables отложен (очередь AutoGRAPH/телеметрии)",
+                                 vehicle_id)
+                        return f"машина {vehicle_id}: отложено — занят интерактив"
                     f, t = self._scans.canonical_period(from_, to, offset)
                     result = await self._scans.scan_vehicle(owner.session, schema_id, vehicle_id, f, t, offset)
                 else:
@@ -244,6 +255,9 @@ class BackgroundScanner:
                 return f"машина {vehicle_id}: {error_text(e)}"
 
     async def _update_widget_stats(self, schema_id: str, vehicle_id: str, owner: _Owner, now_local: datetime) -> None:
+        if self._defer_heavy():
+            log.info("фоновая проверка: виджеты %s — GetTripTables отложен (очередь AutoGRAPH/телеметрии)", vehicle_id)
+            return
         today = now_local.date()
         # Как TimeRange.MAX_DAYS / FS_TELEMETRY_MAX_PERIOD_HOURS: чтобы «свой период» на главной имел данные.
         history_days = max(1, self._settings.telemetry_max_period_hours // 24)

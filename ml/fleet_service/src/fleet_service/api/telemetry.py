@@ -1,14 +1,16 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..config import Settings, get_settings
+from ..limits import Limits
 from ..schemas.contract import Vehicle, VehicleTelemetry
 from ..schemas.widgets import WidgetStatsResponse
 from ..store.repository import AnomalyRepository
+from ..telemetry.activity import FleetActivityResponse
 from ..telemetry.service import PeriodInvalid, TelemetryService, VehicleNotFound
-from .deps import UserSession, get_store, get_telemetry_service, require_session
+from .deps import UserSession, get_limits, get_store, get_telemetry_service, require_session
 from .errors import UNPROCESSABLE
 
 router = APIRouter(prefix="/v1", tags=["telemetry"])
@@ -17,6 +19,7 @@ Service = Annotated[TelemetryService, Depends(get_telemetry_service)]
 User = Annotated[UserSession, Depends(require_session)]
 Store = Annotated[AnomalyRepository, Depends(get_store)]
 Config = Annotated[Settings, Depends(get_settings)]
+StandLimits = Annotated[Limits, Depends(get_limits)]
 
 
 @router.get("/vehicles", response_model=list[Vehicle], response_model_by_alias=True)
@@ -29,19 +32,44 @@ async def vehicles(user: User, service: Service) -> list[Vehicle]:
 async def telemetry(
     user: User,
     service: Service,
+    limits: StandLimits,
     vehicle_id: Annotated[str, Query(alias="vehicleId", min_length=1)],
     from_: Annotated[datetime, Query(alias="from", description="Местное время пользователя без пояса")],
     to: Annotated[datetime, Query(description="Местное время пользователя без пояса")],
     utc_offset_minutes: Annotated[int, Query(alias="utcOffsetMinutes", ge=-14 * 60, le=14 * 60)],
 ) -> VehicleTelemetry:
-    """VehicleTelemetry машины за период: интервалы и свёртка — как в приложении (TripTablesMapper)."""
+    """VehicleTelemetry машины за период: интервалы и свёртка — как в приложении (TripTablesMapper).
+
+    Одновременных запросов — не больше FS_TELEMETRY_CONCURRENCY; очередь полна — 503 + Retry-After.
+    """
     try:
-        result = await service.telemetry(user.session, user.schema_id, vehicle_id, from_, to, utc_offset_minutes)
+        async with limits.telemetry.slot():
+            result = await service.telemetry(user.session, user.schema_id, vehicle_id, from_, to, utc_offset_minutes)
     except PeriodInvalid as e:
         raise HTTPException(UNPROCESSABLE, str(e)) from None
     except VehicleNotFound as e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from None
     return result.telemetry
+
+
+@router.get("/fleet/activity", response_model=FleetActivityResponse, response_model_by_alias=True)
+async def fleet_activity(
+    user: User,
+    service: Service,
+    utc_offset_minutes: Annotated[int, Query(alias="utcOffsetMinutes", ge=-14 * 60, le=14 * 60)],
+    lookback_hours: Annotated[
+        int | None,
+        Query(alias="lookbackHours", description="Часов назад; по умолчанию FS_FLEET_ACTIVITY_DEFAULT_LOOKBACK_HOURS"),
+    ] = None,
+) -> FleetActivityResponse:
+    """Активность всего парка за короткое окно — один запрос вместо N×/v1/telemetry.
+
+    Не занимает слоты admission GET /v1/telemetry: внутри — общий предел AutoGRAPH и кэш ответа.
+    """
+    try:
+        return await service.fleet_activity(user.session, user.schema_id, utc_offset_minutes, lookback_hours)
+    except PeriodInvalid as e:
+        raise HTTPException(UNPROCESSABLE, str(e)) from None
 
 
 @router.get("/widget-stats", response_model=WidgetStatsResponse, response_model_by_alias=True)

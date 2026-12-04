@@ -195,6 +195,7 @@ struct ResolutionView: View {
             }
         }
         .padding(16)
+        .petrovichTabScrollInset()
     }
 
     private func timeline(_ a: Anomaly) -> [String] {

@@ -158,6 +158,7 @@ struct SettingsView: View {
                 } label: {
                     settingsLink(title: "Сводка на главной", subtitle: "Какие виджеты показывать каждый день")
                 }
+                .buttonStyle(.plain)
 
                 SectionLabel(text: "Петрович")
                 SurfaceCard {
@@ -180,16 +181,19 @@ struct SettingsView: View {
                 } label: {
                     settingsLink(title: "Контакты", subtitle: "Кому звонить и писать при разборе")
                 }
+                .buttonStyle(.plain)
                 NavigationLink {
                     TelegramView()
                 } label: {
                     settingsLink(title: "Telegram", subtitle: "Подключить бота и выбрать, что присылать")
                 }
+                .buttonStyle(.plain)
                 NavigationLink {
                     ConnectionView()
                 } label: {
                     settingsLink(title: "Подключение и данные", subtitle: "AutoGRAPH, стенд")
                 }
+                .buttonStyle(.plain)
 
                 SectionLabel(text: "Помощь")
                 SurfaceCard {
@@ -211,6 +215,7 @@ struct SettingsView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Настройки")

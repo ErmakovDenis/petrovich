@@ -50,6 +50,7 @@ struct ContactsView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Контакты")

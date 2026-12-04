@@ -266,6 +266,7 @@ struct ConnectionView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Подключение и данные")

@@ -34,6 +34,12 @@ tests:
         values: "0+1x30"
       - series: 'fleet_http_503_total{job="fleet_service"}'
         values: "0+1x30"
+      - series: 'fleet_queue_depth{job="fleet_service", limiter="autograph"}'
+        values: "0 0 3 3 3 3 3 3 3 3 3 3 3 3 3 3"
+      - series: 'fleet_queue_depth{job="fleet_service", limiter="telemetry"}'
+        values: "0 0 0 0 2 2 2 2 2 2 2 2 2 2 2 2"
+      - series: 'fleet_queue_depth{job="fleet_service", limiter="chat"}'
+        values: "0+0x15"
     alert_rule_test:
       - eval_time: 3m
         alertname: LLMCreditsExhausted
@@ -67,4 +73,25 @@ tests:
               description: "Смотрите fleet_rejections_total по причинам и fleet_upstream_requests_total по системам на дашборде."
       - eval_time: 3m
         alertname: HighShareOf503
+        exp_alerts: []
+      # Очередь AutoGRAPH с 2-й минуты — к 7-й (for: 5m) алерт; telemetry с 4-й — к 9-й.
+      - eval_time: 7m
+        alertname: AutographQueueBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning, job: fleet_service, limiter: autograph}
+            exp_annotations:
+              summary: "Очередь AutoGRAPH не пустеет дольше 5 минут"
+              description: "Смотрите /v1/status limits.autograph, fleet_rejections_total{reason=~\"autograph_.*\"} и не плодите uvicorn workers (лимиты in-process)."
+      - eval_time: 3m
+        alertname: AutographQueueBacklog
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: TelemetryAdmissionBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning, job: fleet_service, limiter: telemetry}
+            exp_annotations:
+              summary: "Очередь admission телеметрии не пустеет дольше 5 минут"
+              description: "Клиенты должны ходить в GET /v1/fleet/activity и poll аномалий при фоне на стенде, а не N×/v1/telemetry."
+      - eval_time: 5m
+        alertname: TelemetryAdmissionBacklog
         exp_alerts: []

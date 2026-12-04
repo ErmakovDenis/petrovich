@@ -35,6 +35,13 @@ open Petrovich.xcodeproj
 
 В Xcode: схему **Petrovich** → симулятор → Run.
 
+Для установки по кабелю выберите схему **Petrovich Local**, iPhone и свою Team
+в **Signing & Capabilities**. Эта схема всегда использует **Debug** и не запрашивает
+APNs и подходит для бесплатной Personal Team; локальные уведомления работают.
+APNs также отключён в Release, чтобы Xcode мог проверять подпись обеих конфигураций
+с Personal Team. Для включения серверных push нужна платная Apple Developer Program,
+entitlement `aps-environment` и удаление `DISABLE_APNS` из выбранной конфигурации.
+
 Либо из CLI на Mac:
 
 ```bash

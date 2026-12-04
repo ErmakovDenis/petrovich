@@ -127,6 +127,7 @@ struct MailView: View {
             }
         }
         .padding(16)
+        .petrovichTabScrollInset()
     }
 
     private func prepareDraft() {

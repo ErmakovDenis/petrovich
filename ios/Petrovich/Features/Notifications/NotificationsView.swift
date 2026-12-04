@@ -56,6 +56,7 @@ struct NotificationsView: View {
                     }
                 }
                 .scrollContentBackground(.hidden)
+                .petrovichTabScrollInset()
             }
         }
         .background(c.bg.ignoresSafeArea())

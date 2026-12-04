@@ -137,7 +137,23 @@ class Settings(BaseSettings):
     # пользователей. FS_PREDICTIVE_CONCURRENCY держите не больше PA_MAX_CONCURRENCY аналитики: тогда очередь — здесь,
     # где запросы пользователей идут вперёд фоновых, а не в простой очереди аналитики.
     autograph_concurrency: int = Field(8, ge=1)
+    # Ожидающих слота AutoGRAPH; сверх — сразу отказ (без безлимитной очереди корутин).
+    autograph_queue_max: int = Field(32, ge=0)
     predictive_concurrency: int = Field(2, ge=1)
+    predictive_queue_max: int = Field(16, ge=0)
+    # Одновременных HTTP GET /v1/telemetry на процесс и ожидающих; очередь полна — сразу 503 (как у чата).
+    # Без этого шторм клиентов копит корутины без границы, пока ждут FS_AUTOGRAPH_CONCURRENCY.
+    telemetry_concurrency: int = Field(8, ge=1)
+    telemetry_queue_max: int = Field(16, ge=0)
+    # Одновременных HTTP POST /v1/anomalies/scan|/check и ожидающих.
+    scan_http_concurrency: int = Field(2, ge=1)
+    scan_http_queue_max: int = Field(4, ge=0)
+    # Снимок активности парка (GET /v1/fleet/activity): кэш ответа и потолок lookback.
+    fleet_activity_cache_ttl_seconds: float = Field(90, ge=0)
+    fleet_activity_max_lookback_hours: int = Field(6, ge=1, le=24)
+    fleet_activity_default_lookback_hours: int = Field(2, ge=1, le=24)
+    # Сетка нормализации «сейчас» для ключа кэша activity (мин): клиенты с почти одинаковым now попадают в один ключ.
+    fleet_activity_cache_grid_minutes: int = Field(5, ge=1, le=30)
 
     # AutoGRAPH: проверка токена сессии пользователя.
     autograph_base_url: str = "https://web.tk-ekat.ru/ServiceJSON/"

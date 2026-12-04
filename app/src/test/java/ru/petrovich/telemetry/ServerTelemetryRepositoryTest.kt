@@ -66,6 +66,25 @@ class ServerTelemetryRepositoryTest {
     }
 
     @Test
+    fun overloadedReadRetriesWhenServerSpecifiesRetryAfter() = runTest {
+        server.enqueue(reply(503, """{"detail":"Очередь заполнена"}""").setHeader("Retry-After", "1"))
+        server.enqueue(reply(200, "[]"))
+        assertEquals(emptyList<Vehicle>(), repo().vehicles())
+        assertEquals(2, server.requestCount)
+        repeat(2) { assertEquals("/v1/vehicles", server.takeRequest().path) }
+        assertEquals(listOf<String?>(null), sessions)
+    }
+
+    @Test
+    fun overloadedReadStopsAfterTwoRetriesAndPreservesErrorDetail() = runTest {
+        repeat(3) {
+            server.enqueue(reply(503, """{"detail":"Очередь заполнена"}""").setHeader("Retry-After", "1"))
+        }
+        assertFailsWith("Очередь заполнена") { repo().vehicles() }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
     fun telemetryIsDecodedAndPeriodIsTruncatedToMinutes() = runTest {
         val body = goldenExpected()
         server.enqueue(reply(200, body))

@@ -135,20 +135,38 @@ actor StandClient {
         body: Data?,
         readTimeoutSeconds: TimeInterval?
     ) async throws -> Data {
-        var (code, data) = try await send(segments: segments, method: method, query: query, body: body, creds: credentials, readTimeoutSeconds: readTimeoutSeconds)
-        if code == 401, let refreshSession {
-            let next = try await refreshSession()
-            credentials = next
-            (code, data) = try await send(segments: segments, method: method, query: query, body: body, creds: next, readTimeoutSeconds: readTimeoutSeconds)
-        }
-        switch code {
-        case 200:
-            return data
-        case 401:
-            throw StandError.http(401, "Стенд не принял сессию AutoGRAPH — войдите заново в настройках")
-        default:
-            let detail = Self.detail(from: data) ?? "Стенд ответил ошибкой \(code)"
-            throw StandError.http(code, detail)
+        var overloadRetries = 0
+        var creds = credentials
+        while true {
+            var (code, data, retryAfter) = try await send(
+                segments: segments, method: method, query: query, body: body, creds: creds,
+                readTimeoutSeconds: readTimeoutSeconds
+            )
+            if code == 401, let refreshSession {
+                let next = try await refreshSession()
+                credentials = next
+                creds = next
+                (code, data, retryAfter) = try await send(
+                    segments: segments, method: method, query: query, body: body, creds: next,
+                    readTimeoutSeconds: readTimeoutSeconds
+                )
+            }
+            if code == 503, overloadRetries < 2 {
+                // Admission / очередь AutoGRAPH — подождать Retry-After и повторить.
+                let wait = min(60, max(1, retryAfter ?? 5))
+                try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                overloadRetries += 1
+                continue
+            }
+            switch code {
+            case 200:
+                return data
+            case 401:
+                throw StandError.http(401, "Стенд не принял сессию AutoGRAPH — войдите заново в настройках")
+            default:
+                let detail = Self.detail(from: data) ?? "Стенд ответил ошибкой \(code)"
+                throw StandError.http(code, detail)
+            }
         }
     }
 
@@ -159,7 +177,7 @@ actor StandClient {
         body: Data?,
         creds: StandCredentials,
         readTimeoutSeconds: TimeInterval?
-    ) async throws -> (Int, Data) {
+    ) async throws -> (Int, Data, Int?) {
         guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw StandError.notConfigured
         }
@@ -190,8 +208,10 @@ actor StandClient {
         }
         do {
             let (data, response) = try await session.data(for: req)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            return (code, data)
+            let http = response as? HTTPURLResponse
+            let code = http?.statusCode ?? 0
+            let retryAfter = http?.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init)
+            return (code, data, retryAfter)
         } catch {
             throw StandError.unavailable
         }

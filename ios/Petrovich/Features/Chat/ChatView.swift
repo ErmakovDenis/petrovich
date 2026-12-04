@@ -130,6 +130,7 @@ struct ChatView: View {
                         }
                     }
                     .padding(16)
+                    .petrovichTabScrollInset()
                 }
                 .onChange(of: messages.count) { _, _ in
                     if let last = messages.last {

@@ -75,10 +75,11 @@ struct PeriodReportsView: View {
                     .disabled(!reportsPeriod.canGoNext)
                 }
 
-                let idle = WidgetStatsMath.total(items: fleet.widgetItems, period: period, dayCount: dayCount) { $0.idle }
-                let fuel = WidgetStatsMath.total(items: fleet.widgetItems, period: period, dayCount: dayCount) { $0.fuel }
-                let mileage = WidgetStatsMath.total(items: fleet.widgetItems, period: period, dayCount: dayCount) { $0.mileage }
-                let refuels = WidgetStatsMath.total(items: fleet.widgetItems, period: period, dayCount: dayCount) { Double($0.refuels) }
+                let end = reportsPeriod.effectiveTo
+                let idle = WidgetStatsMath.total(items: fleet.widgetItems, period: period, dayCount: dayCount, rangeEnd: end) { $0.idle }
+                let fuel = WidgetStatsMath.total(items: fleet.widgetItems, period: period, dayCount: dayCount, rangeEnd: end) { $0.fuel }
+                let mileage = WidgetStatsMath.total(items: fleet.widgetItems, period: period, dayCount: dayCount, rangeEnd: end) { $0.mileage }
+                let refuels = WidgetStatsMath.total(items: fleet.widgetItems, period: period, dayCount: dayCount, rangeEnd: end) { Double($0.refuels) }
 
                 SurfaceCard {
                     metric("Простой", Formatters.hours(idle.value), change: idle.changePercent)
@@ -98,7 +99,8 @@ struct PeriodReportsView: View {
                     unit: "ч",
                     items: fleet.widgetItems,
                     metric: { $0.idle },
-                    dayCount: dayCount
+                    dayCount: dayCount,
+                    rangeEnd: end
                 )
                 WidgetSummaryCard(
                     title: "Расход топлива",
@@ -106,7 +108,8 @@ struct PeriodReportsView: View {
                     unit: "л",
                     items: fleet.widgetItems,
                     metric: { $0.fuel },
-                    dayCount: dayCount
+                    dayCount: dayCount,
+                    rangeEnd: end
                 )
                 WidgetSummaryCard(
                     title: "Пробег",
@@ -114,7 +117,8 @@ struct PeriodReportsView: View {
                     unit: "км",
                     items: fleet.widgetItems,
                     metric: { $0.mileage },
-                    dayCount: dayCount
+                    dayCount: dayCount,
+                    rangeEnd: end
                 )
 
                 let topVehicles = Dictionary(grouping: openInPeriod, by: \.vehicleShortName)
@@ -187,6 +191,7 @@ struct PeriodReportsView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Отчёты")

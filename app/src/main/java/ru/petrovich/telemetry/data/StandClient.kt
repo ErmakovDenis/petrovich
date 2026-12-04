@@ -2,6 +2,7 @@ package ru.petrovich.telemetry.data
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
@@ -116,21 +117,39 @@ class StandClient(
 
     private suspend fun call(url: HttpUrl, json: String?, readTimeoutSeconds: Long?): String {
         val http = readTimeoutSeconds?.let { client.newBuilder().readTimeout(it, TimeUnit.SECONDS).build() } ?: client
-        val first = session(null)
-        var (code, text) = send(http, url, first, json)
-        if (code == 401) {
-            val retry = send(http, url, session(first.token), json)
-            code = retry.first
-            text = retry.second
-        }
-        return when (code) {
-            200 -> text
-            401 -> throw StandException("Стенд не принял сессию AutoGRAPH — войдите заново в настройках", code)
-            else -> throw StandException(detail(text) ?: "Стенд ответил ошибкой $code", code)
+        var auth = session(null)
+        var overloadRetries = 0
+        while (true) {
+            val resp = send(http, url, auth, json)
+            when {
+                resp.code == 401 -> {
+                    auth = session(auth.token)
+                    return finish(send(http, url, auth, json))
+                }
+                // Повторяем только чтение при явном Retry-After: POST может уже выполнить действие.
+                json == null && resp.code == 503 && resp.retryAfterSeconds != null && overloadRetries < 2 -> {
+                    delay(resp.retryAfterSeconds.coerceIn(1L, 60L) * 1000)
+                    overloadRetries++
+                }
+                else -> return finish(resp)
+            }
         }
     }
 
-    private suspend fun send(client: OkHttpClient, url: HttpUrl, session: StandSession, json: String?): Pair<Int, String> {
+    private fun finish(resp: StandHttpResponse): String = when (resp.code) {
+        200 -> resp.body
+        401 -> throw StandException("Стенд не принял сессию AutoGRAPH — войдите заново в настройках", 401)
+        else -> throw StandException(detail(resp.body) ?: "Стенд ответил ошибкой ${resp.code}", resp.code)
+    }
+
+    private data class StandHttpResponse(val code: Int, val body: String, val retryAfterSeconds: Long?)
+
+    private suspend fun send(
+        client: OkHttpClient,
+        url: HttpUrl,
+        session: StandSession,
+        json: String?,
+    ): StandHttpResponse {
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer ${session.token}")
@@ -142,7 +161,15 @@ class StandClient(
         return try {
             val response = client.newCall(request).await()
             // Тело читается под тем же перехватом: обрыв или таймаут при чтении — тоже «стенд недоступен».
-            withContext(Dispatchers.IO) { response.use { it.code to (it.body?.string().orEmpty()) } }
+            withContext(Dispatchers.IO) {
+                response.use {
+                    StandHttpResponse(
+                        code = it.code,
+                        body = it.body?.string().orEmpty(),
+                        retryAfterSeconds = it.header("Retry-After")?.toLongOrNull(),
+                    )
+                }
+            }
         } catch (e: IOException) {
             throw StandException("Стенд недоступен: проверьте адрес в настройках и сеть")
         }

@@ -173,6 +173,25 @@ data class VehicleRoute(
     val movedToday: Boolean,
 )
 
+/**
+ * Ответ `GET /v1/fleet/activity` — активность всего парка одним запросом
+ * (вместо N×`/v1/telemetry` для плиток «Главная»/«Парк»).
+ */
+@Serializable
+data class FleetActivityResponse(
+    val lookbackHours: Int,
+    @Serializable(LocalDateTimeSerializer::class) val updatedAt: LocalDateTime,
+    val vehicles: List<FleetVehicleActivity> = emptyList(),
+)
+
+@Serializable
+data class FleetVehicleActivity(
+    val id: String,
+    /** ON_LINE | STOPPED | OFFLINE — как [ru.petrovich.telemetry.anomaly.VehicleActivity]. */
+    val activity: String,
+    @Serializable(LocalDateTimeSerializer::class) val lastContact: LocalDateTime? = null,
+)
+
 /** Местное время без пояса: `2026-09-16T10:00:00` (секунды всегда, как у стенда); при разборе — любой ISO-вид. */
 object LocalDateTimeSerializer : KSerializer<LocalDateTime> {
     private val format: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")

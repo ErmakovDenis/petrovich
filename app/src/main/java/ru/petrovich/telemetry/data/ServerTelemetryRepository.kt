@@ -29,4 +29,14 @@ class ServerTelemetryRepository(
         // Машина — та, что выбрана в приложении: название и группа на экранах не меняются.
         return StandRequests.decode(VehicleTelemetry.serializer(), text).copy(vehicle = vehicle)
     }
+
+    override suspend fun fleetActivity(lookbackHours: Int): FleetActivityResponse {
+        val query = mapOf(
+            "utcOffsetMinutes" to utcOffsetMinutes().toString(),
+            "lookbackHours" to lookbackHours.toString(),
+        )
+        // Один ответ на весь парк: стенд сам параллелит AutoGRAPH; таймаут как у длинной телеметрии.
+        val text = stand.get("v1/fleet/activity", query, readTimeoutSeconds = StandRequests.LONG_TIMEOUT_SECONDS)
+        return StandRequests.decode(FleetActivityResponse.serializer(), text)
+    }
 }

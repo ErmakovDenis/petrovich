@@ -302,6 +302,8 @@ cat > .env <<'EOF'
 # Порты стенда на хосте: только локально, наружу — nginx (DEPLOY.md, п. 6).
 FLEET_SERVICE_PORT=127.0.0.1:8080
 PREDICTIVE_PORT=127.0.0.1:8001
+# Потолок RAM контейнера fleet_service (OOM под пиком GetTripTables) — см. п. 8.6.
+# FLEET_SERVICE_MEMORY=1536m
 EOF
 ```
 
@@ -399,6 +401,7 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
 
     # Телеметрия за 7 дней и проверка машины — до 300 с (приложение ждёт 300 с), чат — до 120 с.
+    # Не ставьте proxy_read_timeout меньше 310s: иначе длинный GetTripTables оборвёт nginx раньше стенда (504).
     proxy_read_timeout 310s;
     proxy_send_timeout 310s;
     # Перенос истории с устройства (до 1000 записей) и история чата (до 40 сообщений по 4000 символов).
@@ -410,7 +413,8 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:8080;
-        proxy_http_version 1.1;
+        proxy_http_version 1.1;   # keep-alive к контейнеру; не режьте worker_connections в nginx.conf до сотен
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -432,8 +436,10 @@ sudo certbot renew --dry-run                                              # пр
 Файрвол (если включён `ufw`): `sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp`.
 
 Требования к любому обратному прокси: TLS с доверенным сертификатом (самоподписанный release-сборка не примет);
-таймаут ответа не меньше 310 с; тело запроса до 5 МБ; заголовки `Authorization`, `X-Schema-Id`, `X-User-Name`
-передаются без изменений; кэширование ответов выключено. Стенд можно опубликовать и с префиксом пути
+таймаут ответа не меньше 310 с (длинный `GetTripTables` не должен обрываться раньше стенда); тело запроса до 5 МБ;
+HTTP/1.1 keep-alive к бэкенду; `worker_connections` в nginx — сотни, не десятки (иначе при пике — connect timeout
+на телефоне при живом контейнере); заголовки `Authorization`, `X-Schema-Id`, `X-User-Name` передаются без изменений;
+кэширование ответов выключено. Стенд можно опубликовать и с префиксом пути
 (`https://example.ru/petrovich` → `http://127.0.0.1:8080/`, префикс прокси срезает) — приложение дописывает пути
 к адресу из настроек.
 
@@ -560,7 +566,10 @@ docker compose down -v              # удалить и базу — анома�
 
 Стенд запускается **одним** процессом: фоновая проверка идёт внутри него. Не масштабировать
 (`docker compose up --scale fleet_service=2`) и не добавлять `--workers` в команду uvicorn — проверки и
-уведомления задвоятся.
+уведомления задвоятся, а лимиты очередей (`FS_*_QUEUE_MAX`) живут только в памяти процесса.
+
+Память контейнера `fleet_service` ограничена (`mem_limit`, по умолчанию 1536m, переменная `FLEET_SERVICE_MEMORY`
+в `ml/.env`): при OOM-kill под пиком телеметрии поднимайте лимит и смотрите алерты очередей, а не плодите воркеры.
 
 ### 8.7. Мониторинг (необязательно)
 
@@ -590,6 +599,8 @@ Prometheus на вкладке Alerts. **Alertmanager не настроен: а�
 | `LLMReserveAnswering` | Ассистент отвечает через резервную модель, данные уходят на её адрес. При заданном резерве это и есть сигнал о 402: прокси уходит к резерву, до стенда 402 не доходит | Проверить кредиты и токены (`docker compose logs llm_proxy gigachat_gateway \| grep 402`), провайдера, сеть стенда |
 | `CircuitBreakerOpen` | Breaker не закрыт дольше 5 минут, и пробные запросы не проходят | Смотреть `GET /v1/status` и логи: какая внешняя система недоступна |
 | `HighShareOf503` | Больше 5 % ответов стенда — 503 | Смотреть отказы по причине на дашборде: предел, breaker или модель не настроена |
+| `AutographQueueBacklog` | Очередь AutoGRAPH не пустеет >5 мин | `/v1/status` → `limits.autograph`; шторм телеметрии/скана или тормоза AutoGRAPH |
+| `TelemetryAdmissionBacklog` | Очередь admission `/v1/telemetry` >5 мин | Клиенты на `/v1/fleet/activity` и poll при фоне; не N×telemetry |
 
 Запросы к GigaChat, получение токена, ожидание потока и тематические отказы считает шлюз: Prometheus собирает его
 `/metrics` по внутренней сети (задание `gigachat_gateway`), порт наружу не открыт. На дашборде — активный провайдер, отказы

@@ -71,9 +71,8 @@ enum class WidgetPeriod(val title: String) {
     }
 
     /**
-     * Текущее окно периода: ровно [bucketCount] календарных суток до «сейчас»
-     * (как takeLast(bucketCount) в сводке отчётов), не Duration.lastDays —
-     * иначе lastDays(7) даёт 8 дат и карточка расходится с отчётом.
+     * Текущее окно периода: ровно [bucketCount] календарных суток до «сейчас»,
+     * не Duration.lastDays — иначе lastDays(7) даёт 8 дат и карточка расходится с отчётом.
      */
     fun toRange(now: LocalDateTime = LocalDateTime.now()): TimeRange = when (this) {
         DAY -> TimeRange.lastHours(24, now)
@@ -81,6 +80,17 @@ enum class WidgetPeriod(val title: String) {
             now.toLocalDate().minusDays(bucketCount.toLong() - 1).atStartOfDay(),
             now,
         )
+    }
+}
+
+/**
+ * Календарное окно из [count] суток, заканчивающееся в [end] (включительно).
+ * Не `takeLast` по ключам JSON — дыры в widget_daily_stats иначе сдвигают период и дают ложные суммы.
+ */
+private fun calendarDayKeys(ending: LocalDate, count: Int): List<String> {
+    val n = max(1, count)
+    return (0 until n).map { offset ->
+        ending.minusDays((n - 1 - offset).toLong()).toString()
     }
 }
 
@@ -479,9 +489,8 @@ suspend fun loadVehiclePeriodTotals(vehicleId: String, range: TimeRange): Vehicl
     val bucketDays = max(1, ChronoUnit.DAYS.between(fromDay, toDay).toInt() + 1)
     val items = sanitizeWidgetItems(loadWidgetStatsItems(fromDay, toDay))
     if (items.isEmpty()) return null
-    val recent = items.map { it.day }.toSortedSet().toList().takeLast(bucketDays).toSet()
-    if (!serverDailyStatsUsable(items, recent, bucketDays)) return null
-    val daySet = (0 until bucketDays).map { fromDay.plusDays(it.toLong()).toString() }.toSet()
+    val daySet = calendarDayKeys(ending = toDay, count = bucketDays).toSet()
+    if (!serverDailyStatsUsable(items, daySet, bucketDays)) return null
     val mine = items.filter { it.vehicle.id == vehicleId && it.day in daySet }
     if (mine.isEmpty()) return null
     return VehiclePeriodTotals(
@@ -565,9 +574,10 @@ suspend fun loadWidgetSummary(type: WidgetType, period: WidgetPeriod): WidgetSum
     val bucketCount = period.bucketCount
     val now = LocalDateTime.now()
     if (settings.telemetryOnServer && period != WidgetPeriod.DAY) {
-        val from = now.toLocalDate().minusDays((bucketCount * 2 - 1).toLong())
-        val items = sanitizeWidgetItems(loadWidgetStatsItems(from, now.toLocalDate()))
-        val recent = items.map { it.day }.toSortedSet().toList().takeLast(bucketCount).toSet()
+        val toDay = now.toLocalDate()
+        val from = toDay.minusDays((bucketCount * 2 - 1).toLong())
+        val items = sanitizeWidgetItems(loadWidgetStatsItems(from, toDay))
+        val recent = calendarDayKeys(ending = toDay, count = bucketCount).toSet()
         if (serverDailyStatsUsable(items, recent, bucketCount)) {
             return@coroutineScope buildDailySummary(type, period, items, from, bucketCount)
         }
@@ -598,7 +608,7 @@ suspend fun loadWidgetSummary(type: WidgetType, range: TimeRange): WidgetSummary
         val fromDay = windowStart.toLocalDate()
         val toDay = range.to.toLocalDate()
         val items = sanitizeWidgetItems(loadWidgetStatsItems(fromDay, toDay))
-        val recent = items.map { it.day }.toSortedSet().toList().takeLast(bucketCount).toSet()
+        val recent = calendarDayKeys(ending = toDay, count = bucketCount).toSet()
         if (serverDailyStatsUsable(items, recent, bucketCount)) {
             return@coroutineScope buildDailySummary(type, null, items, fromDay, bucketCount)
         }
@@ -680,8 +690,9 @@ suspend fun loadFleetPeriod(period: WidgetPeriod): FleetWeek = coroutineScope {
     val fromDay = to.toLocalDate().minusDays((bucketDays * 2 - 1).toLong())
     val from = fromDay.atStartOfDay()
     if (settings.telemetryOnServer) {
-        val items = sanitizeWidgetItems(loadWidgetStatsItems(fromDay, to.toLocalDate()))
-        val recent = items.map { it.day }.toSortedSet().toList().takeLast(bucketDays).toSet()
+        val toDay = to.toLocalDate()
+        val items = sanitizeWidgetItems(loadWidgetStatsItems(fromDay, toDay))
+        val recent = calendarDayKeys(ending = toDay, count = bucketDays).toSet()
         if (serverDailyStatsUsable(items, recent, bucketDays)) {
             return@coroutineScope FleetWeek(emptyList(), from, to, items, period)
         }
@@ -706,7 +717,7 @@ suspend fun loadFleetRange(range: TimeRange): FleetWeek = coroutineScope {
         val fromDay = windowStart.toLocalDate()
         val toDay = range.to.toLocalDate()
         val items = sanitizeWidgetItems(loadWidgetStatsItems(fromDay, toDay))
-        val recent = items.map { it.day }.toSortedSet().toList().takeLast(bucketDays).toSet()
+        val recent = calendarDayKeys(ending = toDay, count = bucketDays).toSet()
         if (serverDailyStatsUsable(items, recent, bucketDays)) {
             return@coroutineScope FleetWeek(
                 emptyList(), windowStart, range.to, items, period = null, customRange = range,
@@ -735,10 +746,11 @@ fun FleetWeek.summary(type: WidgetType): WidgetSummary {
         else -> ChronoUnit.DAYS to 7
     }
     if (serverItems.isNotEmpty()) {
-        val days = serverItems.groupBy { it.day }.toSortedMap()
-        val orderedDays = days.keys.toList()
-        val currentDays = orderedDays.takeLast(bucketCount).toSet()
-        val previousDays = orderedDays.dropLast(bucketCount).takeLast(bucketCount).toSet()
+        val end = (customRange?.to ?: to).toLocalDate()
+        val currentDays = calendarDayKeys(ending = end, count = bucketCount)
+        val previousEnd = end.minusDays(bucketCount.toLong())
+        val previousDays = calendarDayKeys(ending = previousEnd, count = bucketCount).toSet()
+        val currentSet = currentDays.toSet()
         fun value(item: ru.petrovich.telemetry.data.DailyVehicleStats): Double = when (type) {
             WidgetType.FUEL, WidgetType.FUEL_TRUCKS, WidgetType.OVERCONSUMERS -> item.fuel
             WidgetType.IDLE -> item.idle
@@ -747,7 +759,7 @@ fun FleetWeek.summary(type: WidgetType): WidgetSummary {
             WidgetType.OFFLINE, WidgetType.ALARMS -> 0.0
         }
         val filtered = if (type == WidgetType.FUEL_TRUCKS) serverItems.filter { it.vehicle.name.contains(truckHint) } else serverItems
-        val dailyPoints = currentDays.sorted().map { day ->
+        val dailyPoints = currentDays.map { day ->
             val label = runCatching {
                 val parsed = java.time.LocalDate.parse(day)
                 if (period == WidgetPeriod.WEEK) parsed.format(WeekChartLabelFmt)
@@ -756,10 +768,10 @@ fun FleetWeek.summary(type: WidgetType): WidgetSummary {
             WidgetPoint(label, filtered.filter { it.day == day }.sumOf(::value))
         }
         val points = chartPoints(unit, bucketCount, dailyPoints)
-        val current = filtered.filter { it.day in currentDays }.groupBy { it.vehicle.id }
+        val current = filtered.filter { it.day in currentSet }.groupBy { it.vehicle.id }
         val leaders = current.entries.map { (id, items) -> leaderOf(items.first().vehicle, id, items.sumOf(::value)) }
             .filter { it.value > 0 }.sortedByDescending { it.value }
-        val currentItems = filtered.filter { it.day in currentDays }
+        val currentItems = filtered.filter { it.day in currentSet }
         val previousItems = filtered.filter { it.day in previousDays }
         val total = currentItems.sumOf(::value)
         return WidgetSummary(
@@ -804,8 +816,8 @@ fun FleetWeek.overconsumers(minKm: Double = 5.0, threshold: Double = 0.15): Over
     val byVehicle = linkedMapOf<String, Acc>()
 
     if (serverItems.isNotEmpty()) {
-        val orderedDays = serverItems.groupBy { it.day }.toSortedMap().keys.toList()
-        val currentDays = orderedDays.takeLast(bucketCount).toSet()
+        val end = (customRange?.to ?: to).toLocalDate()
+        val currentDays = calendarDayKeys(ending = end, count = bucketCount).toSet()
         for (item in serverItems) {
             if (item.day !in currentDays) continue
             // Пустой день или без пробега — в л/100 км не берём.

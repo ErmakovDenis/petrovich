@@ -5,6 +5,7 @@
 заданном при Login токена. Перед выдачей (в том числе из кэша) машина проверяется по EnumDevices этого пользователя.
 """
 
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Hashable
@@ -19,6 +20,13 @@ from ..cache import TtlCache
 from ..config import Settings
 from ..metrics import Metrics
 from ..schemas.contract import Vehicle
+from .activity import (
+    FleetActivityResponse,
+    FleetVehicleActivity,
+    VehicleActivity,
+    classify_activity,
+    last_contact_at,
+)
 from .mapper import BuildResult, TripTablesBuilder
 from .parameters import Aggregation, select
 
@@ -71,10 +79,18 @@ class TelemetryService:
         self._devices: TtlCache[list[Vehicle]] = TtlCache(s.devices_cache_ttl_seconds, s.auth_cache_max_entries)
         self._parameters: TtlCache[_Selected] = TtlCache(s.parameters_cache_ttl_seconds, s.parameters_cache_max_entries)
         self._telemetry: TtlCache[BuildResult] = TtlCache(s.telemetry_cache_ttl_seconds, s.telemetry_cache_max_entries)
+        self._fleet_activity: TtlCache[FleetActivityResponse] = TtlCache(
+            s.fleet_activity_cache_ttl_seconds, max(50, s.auth_cache_max_entries // 10)
+        )
 
     def cache_sizes(self) -> dict[str, int]:
         """Записей в кэшах (для /v1/status)."""
-        return {"devices": len(self._devices), "parameters": len(self._parameters), "telemetry": len(self._telemetry)}
+        return {
+            "devices": len(self._devices),
+            "parameters": len(self._parameters),
+            "telemetry": len(self._telemetry),
+            "fleetActivity": len(self._fleet_activity),
+        }
 
     async def vehicles(self, session: str, schema_id: str) -> list[Vehicle]:
         return await self._devices.get(session_key(session, schema_id), lambda: self._client.enum_devices(session, schema_id))
@@ -99,6 +115,64 @@ class TelemetryService:
         limit = self._settings.telemetry_max_period_hours
         if to - from_ > timedelta(hours=limit):
             raise PeriodInvalid(f"Период длиннее {limit} ч")
+
+    async def fleet_activity(
+        self, session: str, schema_id: str, utc_offset_minutes: int, lookback_hours: int | None = None,
+    ) -> FleetActivityResponse:
+        """Активность всех машин схемы за короткое окно — один HTTP вместо N×/v1/telemetry с клиента.
+
+        Кэш + singleflight по схеме и lookback: повторный заход на «Парк» не бьёт AutoGRAPH.
+        """
+        s = self._settings
+        hours = lookback_hours if lookback_hours is not None else s.fleet_activity_default_lookback_hours
+        if hours < 1 or hours > s.fleet_activity_max_lookback_hours:
+            raise PeriodInvalid(
+                f"lookbackHours должен быть от 1 до {s.fleet_activity_max_lookback_hours}"
+            )
+        # Сетка по wall-clock: два клиента с now отличающимся на секунды делят один кэш.
+        grid = max(1, s.fleet_activity_cache_grid_minutes)
+        now_local = self.clock() + timedelta(minutes=utc_offset_minutes)
+        floored = now_local.replace(second=0, microsecond=0) - timedelta(minutes=now_local.minute % grid)
+        key = (schema_id, hours, utc_offset_minutes, floored)
+        cached = self._fleet_activity.peek(key)
+        self._metrics.cache("fleetActivity", cached is not None)
+        return await _shared(
+            self._fleet_activity,
+            key,
+            lambda: self._load_fleet_activity(session, schema_id, utc_offset_minutes, hours, floored),
+            s.fleet_activity_cache_ttl_seconds,
+        )
+
+    async def _load_fleet_activity(
+        self, session: str, schema_id: str, utc_offset_minutes: int, lookback_hours: int, now_local: datetime,
+    ) -> FleetActivityResponse:
+        vehicles = await self.vehicles(session, schema_id)
+        from_ = now_local - timedelta(hours=lookback_hours)
+        # Параллель ограничена общим FS_AUTOGRAPH_CONCURRENCY внутри client; здесь — разумный фан-аут.
+        limit = asyncio.Semaphore(max(1, min(self._settings.autograph_concurrency, 8)))
+
+        async def one(v: Vehicle) -> FleetVehicleActivity:
+            async with limit:
+                try:
+                    built = await self.telemetry(
+                        session, schema_id, v.id, from_, now_local, utc_offset_minutes,
+                    )
+                    tel = built.telemetry
+                    return FleetVehicleActivity(
+                        id=v.id,
+                        activity=classify_activity(tel, now_local),
+                        last_contact=last_contact_at(tel),
+                    )
+                except Exception:
+                    log.exception("fleet/activity: схема %s, машина %s — ошибка, считаем OFFLINE", schema_id, v.id)
+                    return FleetVehicleActivity(id=v.id, activity=VehicleActivity.OFFLINE, last_contact=None)
+
+        rows = await asyncio.gather(*(one(v) for v in vehicles))
+        return FleetActivityResponse(
+            lookback_hours=lookback_hours,
+            updated_at=now_local,
+            vehicles=list(rows),
+        )
 
     async def telemetry(
         self, session: str, schema_id: str, vehicle_id: str, from_: datetime, to: datetime, utc_offset_minutes: int,

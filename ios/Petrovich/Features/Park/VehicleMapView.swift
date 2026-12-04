@@ -84,6 +84,7 @@ struct VehicleMapView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle(vehicle.map { "\($0.name) на карте" } ?? "Машина на карте")

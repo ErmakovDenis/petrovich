@@ -8,6 +8,12 @@ interface TelemetryRepository {
     suspend fun telemetry(vehicle: Vehicle, from: LocalDateTime, to: LocalDateTime): VehicleTelemetry
 
     /**
+     * Снимок активности парка со стенда (`GET /v1/fleet/activity`). null — источник не умеет
+     * (AutoGRAPH напрямую / демо): вызывающий тянет телеметрию по машинам сам.
+     */
+    suspend fun fleetActivity(lookbackHours: Int = 2): FleetActivityResponse? = null
+
+    /**
      * Маршрут и геозона машины за день — для схематичной карты (3.14). По умолчанию — null:
      * источник не знает местоположение. Переопределяет только [DemoTelemetryRepository];
      * настоящий АвтоГРАФ координат не отдаёт (см. комментарий у [VehicleRoute]).
@@ -36,6 +42,9 @@ class SwitchingTelemetryRepository(
 
     override suspend fun telemetry(vehicle: Vehicle, from: LocalDateTime, to: LocalDateTime) =
         current().telemetry(vehicle, from, to)
+
+    override suspend fun fleetActivity(lookbackHours: Int): FleetActivityResponse? =
+        current().fleetActivity(lookbackHours)
 
     override suspend fun route(vehicle: Vehicle, day: LocalDate) = current().route(vehicle, day)
 }

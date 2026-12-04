@@ -227,6 +227,7 @@ struct AnomalyDetailView: View {
                             .background(c.accentSoft)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                     .padding(.top, 4)
                 }
             }
@@ -239,7 +240,12 @@ struct AnomalyDetailView: View {
 
             SectionLabel(text: "Факты")
             SurfaceCard {
-                fact("Тип", anomaly.kind.isEmpty ? "—" : anomaly.kind)
+                fact(
+                    "Тип",
+                    anomaly.kind.isEmpty
+                        ? "—"
+                        : (EventKinds.title(for: anomaly.kind) ?? anomaly.title)
+                )
                 if let caption = anomaly.parameterCaption, !caption.isEmpty {
                     Divider()
                     fact("Параметр", caption)
@@ -299,6 +305,7 @@ struct AnomalyDetailView: View {
                         .background(c.accent)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                .buttonStyle(.plain)
                 HStack(spacing: 8) {
                     if anomaly.isUrgentDrain {
                         SoftButton(title: "Сообщить в СБ") {
@@ -322,6 +329,7 @@ struct AnomalyDetailView: View {
                         .background(c.surface2)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
+                .buttonStyle(.plain)
                 vehicleLink(anomaly)
             } else {
                 SoftButton(title: "Вернуть в новые", enabled: !busy) {
@@ -339,6 +347,7 @@ struct AnomalyDetailView: View {
                             .background(c.surface2)
                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                     SoftButton(title: "Ложная тревога") { showFalseAlarm = true }
                     PrimaryButton(title: "Подтвердить и закрыть", enabled: !busy) {
                         Task { await resolve(.confirmed, reason: nil) }
@@ -355,6 +364,7 @@ struct AnomalyDetailView: View {
                             .background(c.surface2)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                 }
                 vehicleLink(anomaly)
             }
@@ -381,6 +391,7 @@ struct AnomalyDetailView: View {
             }
         }
         .padding(16)
+        .petrovichTabScrollInset()
     }
 
     private func fact(_ title: String, _ value: String) -> some View {
@@ -417,6 +428,7 @@ struct AnomalyDetailView: View {
                     .background(c.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
+            .buttonStyle(.plain)
             NavigationLink {
                 chartsLink(anomaly)
             } label: {
@@ -428,6 +440,7 @@ struct AnomalyDetailView: View {
                     .background(c.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
+            .buttonStyle(.plain)
         }
     }
 

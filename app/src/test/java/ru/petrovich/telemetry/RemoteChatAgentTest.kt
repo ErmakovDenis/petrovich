@@ -217,6 +217,7 @@ class RemoteChatAgentTest {
 
         server.enqueue(reply(503, """{"detail":"Высокая нагрузка на ассистента, повторите через минуту"}""").setHeader("Retry-After", "60"))
         assertFailsWith("Высокая нагрузка на ассистента, повторите через минуту") { agent().reply(history) }
+        assertEquals(4, server.requestCount)
 
         server.enqueue(reply(200, """{"reply":"  "}"""))
         assertFailsWith("Стенд вернул пустой ответ") { agent().reply(history) }

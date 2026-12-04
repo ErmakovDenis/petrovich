@@ -16,7 +16,7 @@ import httpx
 
 from ..breaker import BreakerOpen, CircuitBreaker, counts_as_failure
 from ..config import Settings
-from ..limits import UpstreamLimiter
+from ..limits import Overloaded, UpstreamLimiter
 from ..metrics import Metrics
 from .errors import AutoGraphUnavailable, SchemaForbidden, SessionInvalid
 
@@ -91,6 +91,13 @@ class AutoGraphSessionChecker:
         try:
             async with asyncio.timeout(timeout):
                 slot = await self._limiter.acquire()
+        except Overloaded:
+            log.warning("AutoGRAPH: очередь FS_AUTOGRAPH_QUEUE_MAX заполнена (проверка сессии)")
+            raise AutoGraphUnavailable(
+                "AutoGRAPH перегружен, повторите через минуту",
+                upstream_failure=False,
+                reason="autograph_no_slot",
+            ) from None
         except TimeoutError:
             log.warning("AutoGRAPH: нет места для проверки сессии за %g с (FS_AUTOGRAPH_CONCURRENCY)", timeout)
             raise AutoGraphUnavailable(reason="autograph_no_slot") from None

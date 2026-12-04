@@ -75,7 +75,7 @@ class AdmissionLimiter:
 
     def __init__(self, name: str, concurrency: int, queue_max: int):
         self.name = name
-        self._concurrency = concurrency
+        self.concurrency = concurrency
         self._queue_max = queue_max
         self.active = 0
         self._waiters: deque[asyncio.Future[None]] = deque()
@@ -86,7 +86,7 @@ class AdmissionLimiter:
 
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[None]:
-        if self.active < self._concurrency and not self._waiters:
+        if self.active < self.concurrency and not self._waiters:
             self.active += 1
         elif len(self._waiters) >= self._queue_max:
             raise Overloaded(self.name)
@@ -147,11 +147,16 @@ class UpstreamLimiter:
     """Общий на процесс предел одновременных вызовов внешней системы. Интерактивные запросы идут в порядке
     очереди; фоновые (background_priority) получают место, только если интерактивных ожидающих нет, и занимают
     не больше половины мест (⌈C/2⌉) — чтобы запрос пользователя не стоял за всей фоновой проверкой. При C = 1 фоновой
-    достаётся единственное место (иначе она не шла бы никогда), и пользователь ждёт конца её запроса."""
+    достаётся единственное место (иначе она не шла бы никогда), и пользователь ждёт конца её запроса.
 
-    def __init__(self, name: str, concurrency: int):
+    [queue_max] — максимум ожидающих (интерактив + фон суммарно по своей очереди): сверх — сразу Overloaded,
+    без бесконечного накопления корутин (иначе под штормом стенд перестаёт принимать TCP).
+    """
+
+    def __init__(self, name: str, concurrency: int, queue_max: int = 32):
         self.name = name
         self.concurrency = concurrency
+        self.queue_max = queue_max
         self._background_max = max(1, math.ceil(concurrency / 2))
         self.active = 0
         self.background_active = 0
@@ -180,6 +185,8 @@ class UpstreamLimiter:
         if not queue and self._can_take(background):
             self._take(background)
             return Slot(self, background)
+        if len(queue) >= self.queue_max:
+            raise Overloaded(self.name)
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         queue.append(future)
         try:
@@ -230,5 +237,14 @@ class Limits:
 
     chat_rate: TokenBuckets
     chat: AdmissionLimiter
+    telemetry: AdmissionLimiter
+    scan: AdmissionLimiter
     autograph: UpstreamLimiter
     predictive: UpstreamLimiter
+
+    def defer_background_heavy(self) -> bool:
+        """True — интерактив уже ждёт AutoGRAPH или admission телеметрии занят: фон не стартует GetTripTables."""
+        if self.autograph.waiting > 0:
+            return True
+        # «Почти полон»: есть ждущие или свободных слотов нет.
+        return self.telemetry.waiting > 0 or self.telemetry.active >= self.telemetry.concurrency

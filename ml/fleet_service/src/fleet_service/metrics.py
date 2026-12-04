@@ -21,7 +21,8 @@ from .config import LLMProvider
 LLM_ROUTES = ("primary", "fallback", "reserve")
 LLM_PROVIDERS = get_args(LLMProvider)
 REJECTION_REASONS = (
-    "chat_rate_limit", "chat_queue_full", "model_not_configured", "llm_credits", "llm_unavailable", "breaker_llm",
+    "chat_rate_limit", "chat_queue_full", "telemetry_queue_full", "scan_queue_full", "autograph_queue_full",
+    "predictive_queue_full", "model_not_configured", "llm_credits", "llm_unavailable", "breaker_llm",
     "breaker_autograph", "autograph_no_slot", "autograph_unavailable", "predictive_no_slot", "breaker_predictive",
     "gigachat_no_slot",
 )
@@ -135,7 +136,7 @@ class _StateCollector(Collector):
         yield since
         waiting = GaugeMetricFamily("fleet_queue_depth", "Ожидают места в пределе", labels=["limiter"])
         active = GaugeMetricFamily("fleet_inflight", "Занято мест в пределе", labels=["limiter"])
-        for name in ("chat", "autograph", "predictive"):
+        for name in ("chat", "telemetry", "scan", "autograph", "predictive"):
             limiter = getattr(self._limits, name)
             waiting.add_metric([name], limiter.waiting)
             active.add_metric([name], limiter.active)

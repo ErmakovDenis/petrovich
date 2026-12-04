@@ -67,7 +67,9 @@ git push origin feature/ios-app
 ## Перед релизом / паритет
 
 - [x] Иконка 1024×1024 в `Assets.xcassets/AppIcon` (заготовка под бренд)
-- [x] `Petrovich.entitlements` с `aps-environment=production` (нужен Push на App ID в ASC)
+- [ ] При включении APNs: добавить `aps-environment=production` в `Petrovich.entitlements`,
+  убрать `DISABLE_APNS` из Release и включить Push на App ID. Сейчас Debug и Release
+  используют пустые entitlements для локальной установки с Personal Team.
 - [ ] Privacy strings в Info.plist (микрофон / речь — заготовки уже есть)
 - [ ] `STAND_URL` / `AUTOGRAPH_BASE_URL` для прод
 - [ ] APNs key на стенде `fleet_service` (когда понадобится push)

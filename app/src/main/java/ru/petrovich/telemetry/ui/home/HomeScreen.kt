@@ -126,7 +126,13 @@ fun HomeScreen(
         scanning = true
         scanError = null
         scope.launch {
-            runCatchingCancellable { ServiceLocator.anomalyScanner.scan(lookbackHours = 24) }
+            // Фон на стенде: только poll ленты, без N×telemetry за 24 ч (шторм AutoGRAPH).
+            val result = if (s.backgroundOnServer) {
+                runCatchingCancellable { ServiceLocator.anomalyScanner.poll() }
+            } else {
+                runCatchingCancellable { ServiceLocator.anomalyScanner.scan(lookbackHours = 24) }
+            }
+            result
                 .onSuccess { r -> if (r.checkedVehicles > 0 && r.errors.size >= r.checkedVehicles) scanError = r.errors.first() }
                 .onFailure { scanError = it.message ?: it.toString() }
             scanning = false

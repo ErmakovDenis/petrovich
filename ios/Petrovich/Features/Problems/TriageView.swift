@@ -79,12 +79,14 @@ struct TriageView: View {
                                 .background(c.accentSoft)
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
+                        .buttonStyle(.plain)
 
                         if let status {
                             Text(status).font(.caption).foregroundStyle(c.muted)
                         }
                     }
                     .padding(16)
+            .petrovichTabScrollInset()
                 }
 
                 VStack(spacing: 10) {

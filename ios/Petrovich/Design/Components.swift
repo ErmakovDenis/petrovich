@@ -4,14 +4,26 @@ struct SurfaceCard<Content: View>: View {
     @Environment(\.petrovichColors) private var c
     var padding: CGFloat = 16
     var cornerRadius: CGFloat = 18
+    var spacing: CGFloat = 8
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        content()
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(c.surface)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        // Обязательный VStack: иначе модификаторы (фон/clip) на TupleView
+        // применяются к каждому child отдельно — карточка рвётся на узкие столбики.
+        VStack(alignment: .leading, spacing: spacing) {
+            content()
+        }
+        .padding(padding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(c.surface)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+extension View {
+    /// Нижний отступ под системный TabView — контент ScrollView/List не прячется под «Главная/Парк/…».
+    func petrovichTabScrollInset(_ extra: CGFloat = 12) -> some View {
+        safeAreaPadding(.bottom, extra)
     }
 }
 

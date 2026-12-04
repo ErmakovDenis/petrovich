@@ -388,7 +388,7 @@ def test_status_needs_admin_token(make_client):
     body = r.json()
     assert body["breakers"]["autograph"]["state"] == "closed"
     assert body["limits"]["chat"] == {"active": 0, "waiting": 0, "concurrency": 8, "queueMax": 16}
-    assert set(body["caches"]) == {"devices", "parameters", "telemetry"}
+    assert set(body["caches"]) == {"devices", "parameters", "telemetry", "fleetActivity"}
 
 
 def test_health_shows_open_breaker_but_stays_ok(make_client):

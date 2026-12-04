@@ -134,11 +134,17 @@ def create_app(
         client = http or httpx.AsyncClient()
         app.state.system_prompt = system_prompt
         # Пределы нагрузки на процесс (limits.py): общие для чата, проверок, scan и фоновой проверки.
-        autograph_limit = UpstreamLimiter("autograph", settings.autograph_concurrency)
-        predictive_limit = UpstreamLimiter("predictive", settings.predictive_concurrency)
+        autograph_limit = UpstreamLimiter(
+            "autograph", settings.autograph_concurrency, settings.autograph_queue_max,
+        )
+        predictive_limit = UpstreamLimiter(
+            "predictive", settings.predictive_concurrency, settings.predictive_queue_max,
+        )
         app.state.limits = Limits(
             chat_rate=TokenBuckets(settings.chat_rate_per_minute, settings.chat_burst),
             chat=AdmissionLimiter("chat", settings.effective_chat_concurrency, settings.chat_queue_max),
+            telemetry=AdmissionLimiter("telemetry", settings.telemetry_concurrency, settings.telemetry_queue_max),
+            scan=AdmissionLimiter("scan", settings.scan_http_concurrency, settings.scan_http_queue_max),
             autograph=autograph_limit,
             predictive=predictive_limit,
         )
@@ -161,7 +167,7 @@ def create_app(
         access = AccessRepository(store, box)
         ai = PetrovichAiClient(settings, client)
         scans = ScanService(settings, telemetry, checks, store, ai)
-        background = BackgroundScanner(settings, telemetry, autograph, scans, store, access)
+        background = BackgroundScanner(settings, telemetry, autograph, scans, store, access, app.state.limits)
         emails = EmailService(settings, recipients, SmtpSender(settings), store) if recipients is not None else None
         app.state.emails = emails
         app.state.autograph_client = autograph

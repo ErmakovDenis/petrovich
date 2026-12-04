@@ -47,3 +47,24 @@ groups:
         annotations:
           summary: "Больше 5 % ответов стенда — 503"
           description: "Смотрите fleet_rejections_total по причинам и fleet_upstream_requests_total по системам на дашборде."
+
+      - alert: AutographQueueBacklog
+        # Корутины ждут слот AutoGRAPH дольше 5 минут: шторм телеметрии/скана или внешняя система тормозит.
+        # При FS_AUTOGRAPH_QUEUE_MAX очередь не бесконечна — дальше 503 (*_no_slot); backlog — ранний сигнал.
+        expr: fleet_queue_depth{job="fleet_service", limiter="autograph"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Очередь AutoGRAPH не пустеет дольше 5 минут"
+          description: "Смотрите /v1/status limits.autograph, fleet_rejections_total{reason=~\"autograph_.*\"} и не плодите uvicorn workers (лимиты in-process)."
+
+      - alert: TelemetryAdmissionBacklog
+        # Admission GET /v1/telemetry: клиенты ждут слот — часто N×telemetry со старых сборок или без /fleet/activity.
+        expr: fleet_queue_depth{job="fleet_service", limiter="telemetry"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Очередь admission телеметрии не пустеет дольше 5 минут"
+          description: "Клиенты должны ходить в GET /v1/fleet/activity и poll аномалий при фоне на стенде, а не N×/v1/telemetry."
