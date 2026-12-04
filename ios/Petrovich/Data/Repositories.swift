@@ -672,71 +672,46 @@ final class FleetRepository: ObservableObject {
 
     /// Плитки главной: парк / на линии / стоят / проблемы.
     /// Предпочтительно из liveStats (телеметрия); иначе эвристика по widgetItems.
+    /// Недогруженные машины не считаем offline — иначе главная раздувает «без связи» на время снимка.
     func refreshFleetActivity() {
         let park = vehicles.count
         let problemVehicles = Set(anomalies.filter(\.isNew).map(\.vehicleId))
         let problems = problemVehicles.count
 
-        if !liveStatsById.isEmpty {
-            var onLine = 0
-            var standing = 0
-            var offline = 0
-            for v in vehicles {
-                switch liveStatsById[v.id]?.activity ?? .offline {
-                case .onLine: onLine += 1
-                case .standing: standing += 1
-                case .offline, .unknown: offline += 1
-                }
+        var onLine = 0
+        var standing = 0
+        var offline = 0
+        var unknown = 0
+        for v in vehicles {
+            switch activity(for: v.id) {
+            case .onLine: onLine += 1
+            case .standing: standing += 1
+            case .offline: offline += 1
+            case .unknown: unknown += 1
             }
+        }
+        let snapshotComplete = !vehicles.isEmpty && vehicles.allSatisfy { liveStatsById[$0.id] != nil }
+        let known = snapshotComplete || (!widgetItems.isEmpty && unknown == 0)
+        if known || onLine + standing + offline > 0 {
             fleetActivity = FleetActivitySummary(
                 inPark: park,
                 onLine: onLine,
                 standing: standing,
+                // unknown не кладём в offline, пока снимок/виджет не закрыл все машины
                 offline: offline,
                 problems: problems,
-                known: true
+                known: known
             )
             return
         }
 
-        guard !widgetItems.isEmpty else {
-            fleetActivity = FleetActivitySummary(
-                inPark: park,
-                onLine: 0,
-                standing: 0,
-                offline: 0,
-                problems: problems,
-                known: false
-            )
-            return
-        }
-        let latestDay = widgetItems.map(\.day).max() ?? ""
-        let today = widgetItems.filter { $0.day == latestDay }
-        var onLine = 0
-        var standing = 0
-        var offline = 0
-        let byVehicle = Dictionary(grouping: today, by: \.vehicle.id)
-        let vehicleIds = Set(vehicles.map(\.id)).union(byVehicle.keys)
-        for id in vehicleIds {
-            let rows = byVehicle[id] ?? []
-            let mileage = rows.map(\.mileage).reduce(0, +)
-            let fuel = rows.map(\.fuel).reduce(0, +)
-            let idle = rows.map(\.idle).reduce(0, +)
-            if mileage > 0.5 || fuel > 1 {
-                onLine += 1
-            } else if idle > 0.1 || !rows.isEmpty {
-                standing += 1
-            } else if vehicles.contains(where: { $0.id == id }) {
-                offline += 1
-            }
-        }
         fleetActivity = FleetActivitySummary(
-            inPark: max(park, vehicleIds.count),
-            onLine: onLine,
-            standing: standing,
-            offline: offline,
+            inPark: park,
+            onLine: 0,
+            standing: 0,
+            offline: 0,
             problems: problems,
-            known: true
+            known: false
         )
     }
 
@@ -817,10 +792,31 @@ final class FleetRepository: ObservableObject {
         fleetSnapshotLoading = true
         defer { fleetSnapshotLoading = false }
         let list = vehicles
-        let from = Calendar.current.startOfDay(for: Date())
+        // Один GET /v1/fleet/activity вместо N×/v1/telemetry — стенд сам параллелит AutoGRAPH.
+        if let batch = try? await loadFleetActivity(lookbackHours: 2) {
+            let byId = Dictionary(uniqueKeysWithValues: batch.vehicles.map { ($0.id, $0) })
+            liveStatsById = Dictionary(uniqueKeysWithValues: list.map { v in
+                let item = byId[v.id]
+                return (v.id, VehicleLiveStats(
+                    activity: item.map { VehicleActivity.fromStand($0.activity) } ?? .offline,
+                    lastContact: item?.lastContact,
+                    fuelLevel: nil,
+                    fuelUnit: nil,
+                    fuelUsedL: nil,
+                    mileageKm: nil,
+                    refuels: nil,
+                    idleHours: nil,
+                    fuelSensorOk: nil
+                ))
+            })
+            fleetSnapshotAt = Date()
+            refreshFleetActivity()
+            return
+        }
+        // Fallback: старый стенд без /v1/fleet/activity или сбой batch.
         let to = Date()
+        let from = Calendar.current.date(byAdding: .hour, value: -2, to: to) ?? to
         var next: [String: VehicleLiveStats] = [:]
-        // Пул до 3 параллельных запросов — как Android FleetCache Semaphore(3).
         let chunk = 3
         var i = 0
         while i < list.count {
@@ -856,6 +852,20 @@ final class FleetRepository: ObservableObject {
         }
         fleetSnapshotAt = Date()
         refreshFleetActivity()
+    }
+
+    /// Снимок активности парка со стенда (`GET /v1/fleet/activity`).
+    func loadFleetActivity(lookbackHours: Int = 2) async throws -> FleetActivityResponse {
+        try await ensureSession()
+        return try await stand.get(
+            "v1/fleet/activity",
+            query: [
+                "utcOffsetMinutes": "\(AppConfig.utcOffsetMinutes)",
+                "lookbackHours": "\(lookbackHours)",
+            ],
+            as: FleetActivityResponse.self,
+            readTimeoutSeconds: StandClient.longTimeoutSeconds
+        )
     }
 
     func resolveAnomaly(id: String, resolution: AnomalyResolution?, reason: String? = nil, assignedTo: String? = nil) async throws {

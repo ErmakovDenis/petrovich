@@ -43,14 +43,22 @@ struct ParkView: View {
         let q = VehiclePlate.normalize(query.trimmingCharacters(in: .whitespacesAndNewlines))
         return rows
             .filter { row in
-                (filter == .all || row.bucket == filter)
+                let statusOk: Bool = {
+                    switch filter {
+                    case .all: return true
+                    case .problems: return row.inProblems
+                    case .onLine, .standing, .offline: return row.activityBucket == filter
+                    // unknown не попадает ни в один статусный фильтр, пока нет данных
+                    }
+                }()
+                return statusOk
                     && (groupFilter == nil || row.vehicle.group == groupFilter)
                     && (q.isEmpty
                         || VehiclePlate.normalize(row.vehicle.listName).contains(q)
                         || row.vehicle.resolvedPlate.map { VehiclePlate.normalize($0).contains(q) } == true)
             }
             .sorted {
-                if $0.bucketOrder != $1.bucketOrder { return $0.bucketOrder < $1.bucketOrder }
+                if $0.sortOrder != $1.sortOrder { return $0.sortOrder < $1.sortOrder }
                 return $0.vehicle.listName < $1.vehicle.listName
             }
     }
@@ -60,7 +68,16 @@ struct ParkView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(ParkFilter.allCases) { f in
-                        let count = f == .all ? rows.count : rows.filter { $0.bucket == f }.count
+                        let count: Int = {
+                            switch f {
+                            case .all: return rows.count
+                            case .problems: return rows.filter(\.inProblems).count
+                            case .onLine, .standing, .offline:
+                                // Как плитки на главной: только активность, без вычитания «Проблем».
+                                // unknown (ещё грузится) не кладём в «Без связи».
+                                return rows.filter { $0.activityBucket == f }.count
+                            }
+                        }()
                         PChip(title: "\(f.title) \(count)", selected: filter == f) { filter = f }
                     }
                 }
@@ -172,22 +189,26 @@ private struct ParkRow: Identifiable {
     var worstSeverity: AnomalySeverity?
     var dayStats: (fuel: Double, idle: Double, mileage: Double, refuels: Int)
 
-    var bucket: ParkFilter {
-        if hasProblem || worstSeverity != nil { return .problems }
+    /// Есть открытая проблема — отдельный фильтр, не вычитаем из «Стоят / Без связи».
+    var inProblems: Bool { hasProblem || worstSeverity != nil }
+
+    /// Активность как на главной. `nil` = ещё нет данных (не offline).
+    var activityBucket: ParkFilter? {
         switch activity {
         case .onLine: return .onLine
         case .standing: return .standing
-        case .offline, .unknown: return .offline
+        case .offline: return .offline
+        case .unknown: return nil
         }
     }
 
-    var bucketOrder: Int {
-        switch bucket {
-        case .problems: return 0
-        case .offline: return 1
-        case .standing: return 2
-        case .onLine: return 3
-        case .all: return 4
+    var sortOrder: Int {
+        if inProblems { return 0 }
+        switch activityBucket {
+        case .offline?: return 1
+        case .standing?: return 2
+        case .onLine?: return 3
+        default: return 4
         }
     }
 

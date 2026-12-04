@@ -72,9 +72,42 @@ class FleetCache(
         }
     }
 
-    private suspend fun loadStats(vehicles: List<Vehicle>): Map<String, VehicleStats?> = coroutineScope {
+    private suspend fun loadStats(vehicles: List<Vehicle>): Map<String, VehicleStats?> {
+        // Предпочтительно один GET /v1/fleet/activity — не открываем N HTTP на стенд.
+        val batch = runCatchingCancellable { repository.fleetActivity(lookbackHours = 2) }.getOrNull()
+        if (batch != null) {
+            val byId = batch.vehicles.associateBy { it.id }
+            val mapped = vehicles.associate { v ->
+                val item = byId[v.id]
+                val activity = when (item?.activity) {
+                    "ON_LINE" -> VehicleActivity.ON_LINE
+                    "STOPPED" -> VehicleActivity.STOPPED
+                    else -> VehicleActivity.OFFLINE
+                }
+                val stats = VehicleStats(
+                    activity = activity,
+                    lastContact = item?.lastContact,
+                    fuelLevel = null,
+                    fuelUnit = null,
+                    fuelUsedL = null,
+                    mileageKm = null,
+                    refuels = null,
+                    idleHours = null,
+                    fuelSensorOk = null,
+                )
+                v.id to stats
+            }
+            _state.update { it.copy(statsById = mapped) }
+            return mapped
+        }
+        return loadStatsPerVehicle(vehicles)
+    }
+
+    /** Fallback: AutoGRAPH напрямую или старый стенд без /v1/fleet/activity. */
+    private suspend fun loadStatsPerVehicle(vehicles: List<Vehicle>): Map<String, VehicleStats?> = coroutineScope {
         val now = LocalDateTime.now()
-        val from = now.toLocalDate().atStartOfDay()
+        // 2 ч хватает для FRESHNESS (45 мин) и заметно быстрее суток через AutoGRAPH на стенде.
+        val from = now.minusHours(2)
         val limit = Semaphore(3)
         vehicles.map { v ->
             async {

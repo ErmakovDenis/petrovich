@@ -942,6 +942,52 @@ enum VehicleActivity: String {
         case .unknown: return "Нет данных"
         }
     }
+
+    /// Значения стенда `GET /v1/fleet/activity` (ON_LINE / STOPPED / OFFLINE).
+    static func fromStand(_ raw: String) -> VehicleActivity {
+        switch raw.uppercased() {
+        case "ON_LINE": return .onLine
+        case "STOPPED": return .standing
+        case "OFFLINE": return .offline
+        default: return .unknown
+        }
+    }
+}
+
+/// Ответ `GET /v1/fleet/activity` — активность парка одним запросом.
+struct FleetActivityResponse: Decodable {
+    var lookbackHours: Int
+    var updatedAt: Date
+    var vehicles: [FleetVehicleActivity]
+
+    enum CodingKeys: String, CodingKey { case lookbackHours, updatedAt, vehicles }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lookbackHours = try c.decode(Int.self, forKey: .lookbackHours)
+        let rawAt = try c.decode(String.self, forKey: .updatedAt)
+        updatedAt = VehicleTelemetry.parseLocalDate(rawAt) ?? Date()
+        vehicles = try c.decode([FleetVehicleActivity].self, forKey: .vehicles)
+    }
+}
+
+struct FleetVehicleActivity: Decodable {
+    var id: String
+    var activity: String
+    var lastContact: Date?
+
+    enum CodingKeys: String, CodingKey { case id, activity, lastContact }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        activity = try c.decode(String.self, forKey: .activity)
+        if let s = try c.decodeIfPresent(String.self, forKey: .lastContact) {
+            lastContact = VehicleTelemetry.parseLocalDate(s)
+        } else {
+            lastContact = nil
+        }
+    }
 }
 
 enum WidgetPeriod: String, CaseIterable, Identifiable {

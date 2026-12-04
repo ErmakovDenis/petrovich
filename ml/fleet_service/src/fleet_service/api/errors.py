@@ -61,8 +61,17 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Overloaded)
     async def overloaded(request: Request, e: Overloaded) -> JSONResponse:
         log.warning("перегрузка: %s — отказ", e)
-        request.app.state.metrics.rejections.labels("chat_queue_full").inc()
-        response = _detail(status.HTTP_503_SERVICE_UNAVAILABLE, "Высокая нагрузка на ассистента, повторите через минуту")
+        reason = f"{e.name}_queue_full"
+        request.app.state.metrics.rejections.labels(reason).inc()
+        if e.name == "telemetry":
+            detail = "Высокая нагрузка на телеметрию, повторите через минуту"
+        elif e.name == "scan":
+            detail = "Высокая нагрузка на проверку парка, повторите через минуту"
+        elif e.name in ("autograph", "predictive"):
+            detail = "Высокая нагрузка на данные парка, повторите через минуту"
+        else:
+            detail = "Высокая нагрузка на ассистента, повторите через минуту"
+        response = _detail(status.HTTP_503_SERVICE_UNAVAILABLE, detail)
         response.headers["Retry-After"] = "60"
         return response
 
@@ -84,7 +93,10 @@ def install_error_handlers(app: FastAPI) -> None:
     async def autograph_unavailable(request: Request, e: AutoGraphUnavailable) -> JSONResponse:
         request.app.state.metrics.rejections.labels(e.reason).inc()
         log.warning("AutoGRAPH: %s", e)
-        return _detail(status.HTTP_503_SERVICE_UNAVAILABLE, str(e))
+        response = _detail(status.HTTP_503_SERVICE_UNAVAILABLE, str(e))
+        if e.reason.endswith("_no_slot"):
+            response.headers["Retry-After"] = "30"
+        return response
 
     @app.exception_handler(TripTablesTooLarge)
     async def too_large(_: Request, e: TripTablesTooLarge) -> JSONResponse:

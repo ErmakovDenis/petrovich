@@ -19,7 +19,7 @@ import ijson
 
 from ..breaker import BreakerOpen, CircuitBreaker, counts_as_failure
 from ..config import Settings
-from ..limits import UpstreamLimiter
+from ..limits import Overloaded, UpstreamLimiter
 from ..metrics import Metrics
 from ..schemas.contract import Vehicle
 from ..telemetry.mapper import TripTablesBuilder
@@ -99,7 +99,14 @@ class AutoGraphClient:
         last: Exception | None = None
         for attempt in range(1, attempts + 1):
             request = self._http.build_request("GET", self._url(method), params=params, timeout=timeout)
-            slot = await self._limiter.acquire()
+            try:
+                slot = await self._limiter.acquire()
+            except Overloaded:
+                raise AutoGraphUnavailable(
+                    "AutoGRAPH перегружен, повторите через минуту",
+                    upstream_failure=False,
+                    reason="autograph_no_slot",
+                ) from None
             try:
                 # Исход — по заголовкам ответа; длительность потокового GetTripTables — вместе с чтением тела (ниже).
                 with self._metrics.upstream("autograph") as call:

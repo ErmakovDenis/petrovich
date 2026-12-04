@@ -362,7 +362,17 @@ struct HomeView: View {
         scanning = true
         scanError = nil
         defer { scanning = false }
-        await fleet.scanAnomalies()
+        // Фон на стенде: poll ленты без POST /scan и без N×telemetry за сутки.
+        if settings.backgroundOnServer {
+            _ = await fleet.pollAnomaliesOnResume()
+            if let scan = fleet.backgroundStatus?.lastScanAt, scan > settings.lastScanAt {
+                settings.lastScanAt = scan
+            } else if settings.lastScanAt == 0 {
+                settings.lastScanAt = Int64(Date().timeIntervalSince1970 * 1000)
+            }
+        } else {
+            await fleet.scanAnomalies()
+        }
         if let err = fleet.lastError, !err.isEmpty {
             scanError = err
         } else {

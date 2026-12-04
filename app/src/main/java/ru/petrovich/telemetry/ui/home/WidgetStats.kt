@@ -87,10 +87,10 @@ enum class WidgetPeriod(val title: String) {
  * Календарное окно из [count] суток, заканчивающееся в [end] (включительно).
  * Не `takeLast` по ключам JSON — дыры в widget_daily_stats иначе сдвигают период и дают ложные суммы.
  */
-private fun calendarDayKeys(ending end: LocalDate, count: Int): List<String> {
+private fun calendarDayKeys(ending: LocalDate, count: Int): List<String> {
     val n = max(1, count)
     return (0 until n).map { offset ->
-        end.minusDays((n - 1 - offset).toLong()).toString()
+        ending.minusDays((n - 1 - offset).toLong()).toString()
     }
 }
 

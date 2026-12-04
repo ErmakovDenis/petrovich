@@ -18,7 +18,7 @@ from pydantic import Field, ValidationError
 from ..breaker import BreakerOpen, CircuitBreaker, counts_as_failure
 from ..cache import TtlCache
 from ..config import Settings
-from ..limits import UpstreamLimiter
+from ..limits import Overloaded, UpstreamLimiter
 from ..metrics import Metrics
 from ..schemas.contract import Anomaly, CamelModel, DetectionResponse, VehicleTelemetry
 
@@ -138,6 +138,11 @@ class AnalyticsClient:
                 try:
                     async with asyncio.timeout(budget):
                         slot = await self._limiter.acquire()
+                except Overloaded:
+                    outcome.skip()
+                    log.warning("аналитика %s: очередь FS_PREDICTIVE_QUEUE_MAX заполнена", kind)
+                    self._metrics.rejections.labels("predictive_no_slot").inc()
+                    return overloaded
                 except TimeoutError:
                     outcome.skip()  # до сервиса не дошли — ни успех, ни сбой
                     log.warning("аналитика %s: нет места за %.1f с (FS_PREDICTIVE_CONCURRENCY)", kind, budget)
