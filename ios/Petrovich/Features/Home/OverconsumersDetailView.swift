@@ -64,6 +64,7 @@ struct OverconsumersDetailView: View {
                                         .foregroundStyle(c.faint)
                                 }
                             }
+                            .buttonStyle(.plain)
                             .padding(.vertical, 4)
                             if i < report.rows.count - 1 { Divider() }
                         }
@@ -81,8 +82,10 @@ struct OverconsumersDetailView: View {
                         .background(c.accent)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Перерасход")

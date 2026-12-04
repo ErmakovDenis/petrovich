@@ -84,7 +84,7 @@ actor AutoGraphClient {
             guard let id, let name else { return nil }
             let plate = stringValue(row["RegNumber"] ?? row["regNumber"] ?? row["Plate"] ?? row["plate"])
             let group = stringValue(row["Group"] ?? row["group"] ?? row["GroupName"])
-            return Vehicle(id: id, name: name, plate: plate, group: group)
+            return Vehicle(id: id, name: name, group: group, plate: plate)
         }
     }
 

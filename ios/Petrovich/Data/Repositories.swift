@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CryptoKit
 
 @MainActor
@@ -406,7 +407,11 @@ final class FleetRepository: ObservableObject {
                 let day = Calendar.current.startOfDay(for: rangeTo)
                 rangeFrom = Calendar.current.date(byAdding: .day, value: -(days - 1), to: day) ?? day
             }
-            let items = try await loadWidgetStatsChunked(from: rangeFrom, to: rangeTo)
+            let raw = try await loadWidgetStatsChunked(from: rangeFrom, to: rangeTo)
+            let items = VehicleLiveStatsMath.enrichWidgetVehicles(
+                VehicleLiveStatsMath.sanitizeWidgetItems(raw),
+                vehicles: vehicles
+            )
             widgetItems = items
             if useCache {
                 widgetPeriodCache[period] = (items, Date())
@@ -417,6 +422,32 @@ final class FleetRepository: ObservableObject {
             widgetItems = []
             refreshFleetActivity()
         }
+    }
+
+    /// Суммы по машине из widget_daily_stats — как Android `loadVehiclePeriodTotals`.
+    /// Для окон < 36 ч возвращает nil (сутки на стенде часто ещё пустые).
+    func loadVehiclePeriodTotals(vehicleId: String, from: Date, to: Date) -> VehiclePeriodTotals? {
+        let spanHours = to.timeIntervalSince(from) / 3600
+        guard spanHours >= 36 else { return nil }
+        let cal = Calendar.current
+        let fromDay = cal.startOfDay(for: from)
+        let toDay = cal.startOfDay(for: to)
+        let dayCount = max(1, (cal.dateComponents([.day], from: fromDay, to: toDay).day ?? 0) + 1)
+        let dayKeys = WidgetStatsMath.calendarDayKeys(ending: toDay, count: dayCount)
+        let daySet = Set(dayKeys)
+        guard WidgetStatsMath.serverDailyStatsUsable(
+            items: widgetItems,
+            recentDays: daySet,
+            bucketDays: dayCount
+        ) else { return nil }
+        let mine = widgetItems.filter { $0.vehicle.id == vehicleId && daySet.contains($0.day) }
+        guard !mine.isEmpty else { return nil }
+        let fuel = mine.map(\.fuel).reduce(0, +)
+        let mileage = mine.map(\.mileage).reduce(0, +)
+        let idle = mine.map(\.idle).reduce(0, +)
+        let refuels = mine.map(\.refuels).reduce(0, +)
+        if fuel <= 0.01, mileage <= 0.01, idle <= 0.01, refuels <= 0 { return nil }
+        return VehiclePeriodTotals(fuelL: fuel, mileageKm: mileage, idleHours: idle, refuels: refuels)
     }
 
     /// Сброс кэша периодов (после скана / смены стенда).
@@ -641,71 +672,46 @@ final class FleetRepository: ObservableObject {
 
     /// Плитки главной: парк / на линии / стоят / проблемы.
     /// Предпочтительно из liveStats (телеметрия); иначе эвристика по widgetItems.
+    /// Недогруженные машины не считаем offline — иначе главная раздувает «без связи» на время снимка.
     func refreshFleetActivity() {
         let park = vehicles.count
         let problemVehicles = Set(anomalies.filter(\.isNew).map(\.vehicleId))
         let problems = problemVehicles.count
 
-        if !liveStatsById.isEmpty {
-            var onLine = 0
-            var standing = 0
-            var offline = 0
-            for v in vehicles {
-                switch liveStatsById[v.id]?.activity ?? .offline {
-                case .onLine: onLine += 1
-                case .standing: standing += 1
-                case .offline, .unknown: offline += 1
-                }
+        var onLine = 0
+        var standing = 0
+        var offline = 0
+        var unknown = 0
+        for v in vehicles {
+            switch activity(for: v.id) {
+            case .onLine: onLine += 1
+            case .standing: standing += 1
+            case .offline: offline += 1
+            case .unknown: unknown += 1
             }
+        }
+        let snapshotComplete = !vehicles.isEmpty && vehicles.allSatisfy { liveStatsById[$0.id] != nil }
+        let known = snapshotComplete || (!widgetItems.isEmpty && unknown == 0)
+        if known || onLine + standing + offline > 0 {
             fleetActivity = FleetActivitySummary(
                 inPark: park,
                 onLine: onLine,
                 standing: standing,
+                // unknown не кладём в offline, пока снимок/виджет не закрыл все машины
                 offline: offline,
                 problems: problems,
-                known: true
+                known: known
             )
             return
         }
 
-        guard !widgetItems.isEmpty else {
-            fleetActivity = FleetActivitySummary(
-                inPark: park,
-                onLine: 0,
-                standing: 0,
-                offline: 0,
-                problems: problems,
-                known: false
-            )
-            return
-        }
-        let latestDay = widgetItems.map(\.day).max() ?? ""
-        let today = widgetItems.filter { $0.day == latestDay }
-        var onLine = 0
-        var standing = 0
-        var offline = 0
-        let byVehicle = Dictionary(grouping: today, by: \.vehicle.id)
-        let vehicleIds = Set(vehicles.map(\.id)).union(byVehicle.keys)
-        for id in vehicleIds {
-            let rows = byVehicle[id] ?? []
-            let mileage = rows.map(\.mileage).reduce(0, +)
-            let fuel = rows.map(\.fuel).reduce(0, +)
-            let idle = rows.map(\.idle).reduce(0, +)
-            if mileage > 0.5 || fuel > 1 {
-                onLine += 1
-            } else if idle > 0.1 || !rows.isEmpty {
-                standing += 1
-            } else if vehicles.contains(where: { $0.id == id }) {
-                offline += 1
-            }
-        }
         fleetActivity = FleetActivitySummary(
-            inPark: max(park, vehicleIds.count),
-            onLine: onLine,
-            standing: standing,
-            offline: offline,
+            inPark: park,
+            onLine: 0,
+            standing: 0,
+            offline: 0,
             problems: problems,
-            known: true
+            known: false
         )
     }
 
@@ -786,10 +792,31 @@ final class FleetRepository: ObservableObject {
         fleetSnapshotLoading = true
         defer { fleetSnapshotLoading = false }
         let list = vehicles
-        let from = Calendar.current.startOfDay(for: Date())
+        // Один GET /v1/fleet/activity вместо N×/v1/telemetry — стенд сам параллелит AutoGRAPH.
+        if let batch = try? await loadFleetActivity(lookbackHours: 2) {
+            let byId = Dictionary(uniqueKeysWithValues: batch.vehicles.map { ($0.id, $0) })
+            liveStatsById = Dictionary(uniqueKeysWithValues: list.map { v in
+                let item = byId[v.id]
+                return (v.id, VehicleLiveStats(
+                    activity: item.map { VehicleActivity.fromStand($0.activity) } ?? .offline,
+                    lastContact: item?.lastContact,
+                    fuelLevel: nil,
+                    fuelUnit: nil,
+                    fuelUsedL: nil,
+                    mileageKm: nil,
+                    refuels: nil,
+                    idleHours: nil,
+                    fuelSensorOk: nil
+                ))
+            })
+            fleetSnapshotAt = Date()
+            refreshFleetActivity()
+            return
+        }
+        // Fallback: старый стенд без /v1/fleet/activity или сбой batch.
         let to = Date()
+        let from = Calendar.current.date(byAdding: .hour, value: -2, to: to) ?? to
         var next: [String: VehicleLiveStats] = [:]
-        // Пул до 3 параллельных запросов — как Android FleetCache Semaphore(3).
         let chunk = 3
         var i = 0
         while i < list.count {
@@ -825,6 +852,20 @@ final class FleetRepository: ObservableObject {
         }
         fleetSnapshotAt = Date()
         refreshFleetActivity()
+    }
+
+    /// Снимок активности парка со стенда (`GET /v1/fleet/activity`).
+    func loadFleetActivity(lookbackHours: Int = 2) async throws -> FleetActivityResponse {
+        try await ensureSession()
+        return try await stand.get(
+            "v1/fleet/activity",
+            query: [
+                "utcOffsetMinutes": "\(AppConfig.utcOffsetMinutes)",
+                "lookbackHours": "\(lookbackHours)",
+            ],
+            as: FleetActivityResponse.self,
+            readTimeoutSeconds: StandClient.longTimeoutSeconds
+        )
     }
 
     func resolveAnomaly(id: String, resolution: AnomalyResolution?, reason: String? = nil, assignedTo: String? = nil) async throws {
@@ -1209,9 +1250,8 @@ final class FleetRepository: ObservableObject {
         liveStatsById[vehicleId]
     }
 
-    func stats(for vehicleId: String, period: WidgetPeriod) -> (fuel: Double, idle: Double, mileage: Double, refuels: Int) {
-        let days = Set(widgetItems.map(\.day)).sorted()
-        let window = Array(days.suffix(period.bucketDays))
+    func stats(for vehicleId: String, period: WidgetPeriod, rangeEnd: Date = Date()) -> (fuel: Double, idle: Double, mileage: Double, refuels: Int) {
+        let window = Set(WidgetStatsMath.calendarDayKeys(ending: rangeEnd, count: period.bucketDays))
         let rows = widgetItems.filter { $0.vehicle.id == vehicleId && window.contains($0.day) }
         return (
             rows.map(\.fuel).reduce(0, +),
@@ -1263,10 +1303,10 @@ final class FleetRepository: ObservableObject {
     // MARK: - Demo
 
     static let demoVehicles: [Vehicle] = [
-        Vehicle(id: "1", name: "Газ Соболь", plate: "Н184ОМ196", group: "Лёгкие"),
-        Vehicle(id: "2", name: "LADA Гранта", plate: "С504НР196", group: "Легковые"),
-        Vehicle(id: "3", name: "Нива", plate: "Х814МН196", group: "Легковые"),
-        Vehicle(id: "4", name: "УТМ-17", plate: "В530ЕР186", group: "Спец"),
+        Vehicle(id: "1", name: "Газ Соболь", group: "Лёгкие", plate: "Н184ОМ196"),
+        Vehicle(id: "2", name: "LADA Гранта", group: "Легковые", plate: "С504НР196"),
+        Vehicle(id: "3", name: "Нива", group: "Легковые", plate: "Х814МН196"),
+        Vehicle(id: "4", name: "УТМ-17", group: "Спец", plate: "В530ЕР186"),
     ]
 
     static var demoAnomalies: [Anomaly] {
@@ -1332,16 +1372,41 @@ enum WidgetStatsMath {
     private static let minActiveDays = 3
     private static let previousCoverage = 0.8
 
+    /// Календарное окно из n суток, заканчивающееся в `end` (как Android `buildDailySummary`).
+    /// Не `suffix` по ключам JSON — иначе дыры в БД сдвигают период и дают ложные суммы.
+    static func calendarDayKeys(ending end: Date, count: Int) -> [String] {
+        let n = max(1, count)
+        let cal = Calendar.current
+        let endDay = cal.startOfDay(for: end)
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        df.timeZone = .current
+        return (0..<n).compactMap { offset -> String? in
+            let back = n - 1 - offset
+            guard let d = cal.date(byAdding: .day, value: -back, to: endDay) else { return nil }
+            return df.string(from: d)
+        }
+    }
+
     static func total(
         items: [DailyVehicleStats],
         period: WidgetPeriod,
         dayCount: Int? = nil,
+        rangeEnd: Date = Date(),
         metric: (DailyVehicleStats) -> Double
     ) -> WidgetStatsResult {
-        let days = Set(items.map(\.day)).sorted()
         let n = max(1, dayCount ?? period.bucketDays)
-        let current = Array(days.suffix(n))
-        let previous = Array(days.dropLast(n).suffix(n))
+        let current = calendarDayKeys(ending: rangeEnd, count: n)
+        let previousEnd = Calendar.current.date(
+            byAdding: .day,
+            value: -n,
+            to: Calendar.current.startOfDay(for: rangeEnd)
+        ) ?? rangeEnd
+        let previous = calendarDayKeys(ending: previousEnd, count: n)
+        let currentSet = Set(current)
+        let previousSet = Set(previous)
+
         let points: [WidgetPoint] = {
             if period == .quarter || current.count >= 61 {
                 let chunk = 7
@@ -1358,11 +1423,20 @@ enum WidgetStatsMath {
                 return WidgetPoint(label: short(day), value: sum)
             }
         }()
-        let value = items.filter { current.contains($0.day) }.map(metric).reduce(0, +)
-        let change = changePercentByActiveDays(
-            activeDayTotals(items.filter { current.contains($0.day) }, metric: metric),
-            activeDayTotals(items.filter { previous.contains($0.day) }, metric: metric)
-        )
+        let currentItems = items.filter { currentSet.contains($0.day) }
+        let previousItems = items.filter { previousSet.contains($0.day) }
+        let value = currentItems.map(metric).reduce(0, +)
+        let previousTotal = previousItems.map(metric).reduce(0, +)
+        // «День» (n=1): сравниваем суммы суток — minActiveDays=3 иначе почти всегда nil.
+        let change: Double? = {
+            if n == 1 {
+                return changePercentByTotals(value, previousTotal)
+            }
+            return changePercentByActiveDays(
+                activeDayTotals(currentItems, metric: metric),
+                activeDayTotals(previousItems, metric: metric)
+            )
+        }()
         return WidgetStatsResult(value: value, points: points, changePercent: change)
     }
 
@@ -1380,6 +1454,31 @@ enum WidgetStatsMath {
         let absVal = abs(change).rounded()
         let arrow = change >= 0 ? "↑" : "↓"
         return "\(arrow) \(Int(absVal))% к прошлому периоду"
+    }
+
+    /// Как Android `serverDailyStatsUsable` — не брать пустое/абсурдное окно за истину.
+    static func serverDailyStatsUsable(
+        items: [DailyVehicleStats],
+        recentDays: Set<String>,
+        bucketDays: Int
+    ) -> Bool {
+        guard !items.isEmpty else { return false }
+        let recentRows = items.filter { recentDays.contains($0.day) }
+        guard !recentRows.isEmpty else { return false }
+        // Как Android: covered — по всему ответу, не только по recentRows.
+        let covered = Set(items.map(\.vehicle.id)).count
+        guard covered >= 1 else { return false }
+        let recentFuel = recentRows.map(\.fuel).reduce(0, +)
+        let recentKm = recentRows.map(\.mileage).reduce(0, +)
+        let recentIdle = recentRows.map(\.idle).reduce(0, +)
+        let recentRefuels = recentRows.map(\.refuels).reduce(0, +)
+        if recentFuel <= 0.01, recentKm <= 0.01, recentIdle <= 0.01, recentRefuels <= 0 {
+            return false
+        }
+        if covered > 0, recentFuel > Double(covered * bucketDays) * 250.0 {
+            return false
+        }
+        return true
     }
 
     private static func activeDayTotals(
@@ -1400,6 +1499,11 @@ enum WidgetStatsMath {
         let curAvg = current.reduce(0, +) / Double(current.count)
         guard prevAvg > activityEps else { return nil }
         return (curAvg - prevAvg) / prevAvg * 100.0
+    }
+
+    private static func changePercentByTotals(_ currentTotal: Double, _ previousTotal: Double) -> Double? {
+        guard previousTotal > activityEps else { return nil }
+        return (currentTotal - previousTotal) / previousTotal * 100.0
     }
 
     private static func short(_ day: String) -> String {

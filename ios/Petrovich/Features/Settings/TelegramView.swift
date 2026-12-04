@@ -53,6 +53,7 @@ struct TelegramView: View {
                                 .background(c.surface2)
                                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
+                        .buttonStyle(.plain)
                     }
                 } else {
                 SectionLabel(text: chats.isEmpty ? "Подключить бота" : "Подключить ещё один чат")
@@ -162,6 +163,7 @@ struct TelegramView: View {
                 } // ready
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Telegram")
@@ -490,6 +492,7 @@ struct TelegramChatDetailView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Чат")

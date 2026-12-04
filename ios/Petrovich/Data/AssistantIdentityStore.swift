@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 struct BoundIdentity: Codable {
     var principalId: String
@@ -45,6 +46,7 @@ struct IdentityRecord: Codable {
         try c.encode(generation, forKey: .generation)
     }
 
+    @MainActor
     func matches(_ settings: AppSettings) -> Bool {
         !settings.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && serverURL == settings.serverURL

@@ -79,6 +79,7 @@ struct HomeView: View {
                             }
                         }
                     }
+                    .buttonStyle(.plain)
                     Button {
                         NotificationCenter.default.post(
                             name: .openChatTab,
@@ -187,6 +188,7 @@ struct HomeView: View {
                         .dashedBorder(color: c.line, cornerRadius: 18)
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
+                .buttonStyle(.plain)
 
                 if isScanStale {
                     SurfaceCard {
@@ -203,37 +205,50 @@ struct HomeView: View {
                 }
 
                 SectionLabel(text: "Данные по машинам")
-                HStack(spacing: 10) {
-                    NavigationLink {
-                        TelemetryCategoryView(mode: .tables)
-                    } label: {
-                        SurfaceCard {
-                            Text("Таблицы").font(.headline).foregroundStyle(c.ink)
-                            Text("Значения по времени").font(.caption).foregroundStyle(c.muted)
+                VStack(spacing: 8) {
+                    HStack(spacing: 10) {
+                        NavigationLink {
+                            TelemetryCategoryView(mode: .tables)
+                        } label: {
+                            SurfaceCard(padding: 12) {
+                                Text("Таблицы").font(.subheadline.weight(.semibold)).foregroundStyle(c.ink)
+                                Text("Значения по времени").font(.caption2).foregroundStyle(c.muted).lineLimit(2)
+                            }
                         }
-                    }
-                    NavigationLink {
-                        TelemetryCategoryView(mode: .charts)
-                    } label: {
-                        SurfaceCard {
-                            Text("Графики").font(.headline).foregroundStyle(c.ink)
-                            Text("Линии и аномалии").font(.caption).foregroundStyle(c.muted)
+                        .buttonStyle(.plain)
+                        NavigationLink {
+                            TelemetryCategoryView(mode: .charts)
+                        } label: {
+                            SurfaceCard(padding: 12) {
+                                Text("Графики").font(.subheadline.weight(.semibold)).foregroundStyle(c.ink)
+                                Text("Линии и аномалии").font(.caption2).foregroundStyle(c.muted).lineLimit(2)
+                            }
                         }
+                        .buttonStyle(.plain)
                     }
                     NavigationLink {
                         PeriodReportsView()
                     } label: {
-                        SurfaceCard {
-                            Text("Отчёты").font(.headline).foregroundStyle(c.ink)
-                            Text("По периодам").font(.caption).foregroundStyle(c.muted)
+                        SurfaceCard(padding: 12) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Отчёты").font(.subheadline.weight(.semibold)).foregroundStyle(c.ink)
+                                    Text("Сводка по периодам").font(.caption2).foregroundStyle(c.muted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(c.faint)
+                            }
                         }
                     }
+                    .buttonStyle(.plain)
                 }
 
                 NavigationLink {
                     ReportView()
                 } label: {
-                    SurfaceCard(padding: 0, cornerRadius: 16) {
+                    SurfaceCard(padding: 0, cornerRadius: 16, spacing: 0) {
                         HStack(spacing: 12) {
                             ZStack {
                                 Circle().fill(c.accentSoft).frame(width: 40, height: 40)
@@ -260,6 +275,7 @@ struct HomeView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationBarHidden(true)
@@ -346,7 +362,17 @@ struct HomeView: View {
         scanning = true
         scanError = nil
         defer { scanning = false }
-        await fleet.scanAnomalies()
+        // Фон на стенде: poll ленты без POST /scan и без N×telemetry за сутки.
+        if settings.backgroundOnServer {
+            _ = await fleet.pollAnomaliesOnResume()
+            if let scan = fleet.backgroundStatus?.lastScanAt, scan > settings.lastScanAt {
+                settings.lastScanAt = scan
+            } else if settings.lastScanAt == 0 {
+                settings.lastScanAt = Int64(Date().timeIntervalSince1970 * 1000)
+            }
+        } else {
+            await fleet.scanAnomalies()
+        }
         if let err = fleet.lastError, !err.isEmpty {
             scanError = err
         } else {
@@ -410,9 +436,9 @@ struct HomeView: View {
     private func homeWidget(_ kind: HomeWidgetKind) -> some View {
         switch kind {
         case .idle:
-            WidgetSummaryCard(title: "Простой с мотором", period: period, unit: "ч", items: fleet.widgetItems, metric: { $0.idle }, dayCount: widgetDayCount, widgetKind: .idle)
+            WidgetSummaryCard(title: "Простой с мотором", period: period, unit: "ч", items: fleet.widgetItems, metric: { $0.idle }, dayCount: widgetDayCount, rangeEnd: reportsPeriod.effectiveTo, widgetKind: .idle)
         case .fuel:
-            WidgetSummaryCard(title: "Расход топлива", period: period, unit: "л", items: fleet.widgetItems, metric: { $0.fuel }, dayCount: widgetDayCount, widgetKind: .fuel)
+            WidgetSummaryCard(title: "Расход топлива", period: period, unit: "л", items: fleet.widgetItems, metric: { $0.fuel }, dayCount: widgetDayCount, rangeEnd: reportsPeriod.effectiveTo, widgetKind: .fuel)
         case .fuelTrucks:
             WidgetSummaryCard(
                 title: "Топливо · грузовые",
@@ -421,12 +447,13 @@ struct HomeView: View {
                 items: fleet.widgetItems.filter { $0.vehicle.isTruck },
                 metric: { $0.fuel },
                 dayCount: widgetDayCount,
+                rangeEnd: reportsPeriod.effectiveTo,
                 widgetKind: .fuelTrucks
             )
         case .mileage:
-            WidgetSummaryCard(title: "Пробег", period: period, unit: "км", items: fleet.widgetItems, metric: { $0.mileage }, dayCount: widgetDayCount, widgetKind: .mileage)
+            WidgetSummaryCard(title: "Пробег", period: period, unit: "км", items: fleet.widgetItems, metric: { $0.mileage }, dayCount: widgetDayCount, rangeEnd: reportsPeriod.effectiveTo, widgetKind: .mileage)
         case .refuels:
-            WidgetSummaryCard(title: "Заправки", period: period, unit: "", items: fleet.widgetItems, metric: { Double($0.refuels) }, dayCount: widgetDayCount, widgetKind: .refuels)
+            WidgetSummaryCard(title: "Заправки", period: period, unit: "", items: fleet.widgetItems, metric: { Double($0.refuels) }, dayCount: widgetDayCount, rangeEnd: reportsPeriod.effectiveTo, widgetKind: .refuels)
         case .standing:
             SurfaceCard(padding: 12) {
                 Text("\(fleet.fleetActivity.standing)")
@@ -480,7 +507,11 @@ struct HomeView: View {
     }
 
     private var overconsumersCard: some View {
-        let report = WidgetAnalytics.overconsumers(items: fleet.widgetItems, dayCount: widgetDayCount)
+        let report = WidgetAnalytics.overconsumers(
+            items: fleet.widgetItems,
+            dayCount: widgetDayCount,
+            rangeEnd: reportsPeriod.effectiveTo
+        )
         return NavigationLink {
             OverconsumersDetailView(report: report, periodLabel: period.title)
         } label: {
@@ -494,13 +525,16 @@ struct HomeView: View {
                 Text(report.rows.isEmpty ? "Нет перерасхода за период" : "выше медианы парка на ≥15 %")
                     .font(.caption)
                     .foregroundStyle(c.muted)
+                    .fixedSize(horizontal: false, vertical: true)
                 ForEach(report.rows.prefix(3)) { row in
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(row.name).font(.caption).foregroundStyle(c.ink).lineLimit(1)
-                        Spacer()
+                        Spacer(minLength: 4)
                         Text(String(format: "+%.0f %% · %.0f л/100 км", row.excessPercent, row.ratePer100Km))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(c.high)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                 }
             }
@@ -509,7 +543,14 @@ struct HomeView: View {
     }
 
     private var offlineCard: some View {
-        let full = WidgetAnalytics.offline(items: fleet.widgetItems, vehicles: fleet.vehicles)
+        let liveContact = Dictionary(uniqueKeysWithValues:
+            fleet.liveStatsById.compactMap { id, s in s.lastContact.map { (id, $0) } }
+        )
+        let full = WidgetAnalytics.offline(
+            items: fleet.widgetItems,
+            vehicles: fleet.vehicles,
+            liveLastContact: liveContact
+        )
         let preview = OfflineSummary(count: full.count, silent: Array(full.silent.prefix(3)))
         return NavigationLink {
             OfflineDetailView(summary: full)
@@ -529,6 +570,7 @@ struct HomeView: View {
                 .font(.caption)
                 .foregroundStyle(c.muted)
                 .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .buttonStyle(.plain)
@@ -674,10 +716,11 @@ private struct StatusBanner: View {
                             .background(c.accent)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.white)
+                .background(c.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }

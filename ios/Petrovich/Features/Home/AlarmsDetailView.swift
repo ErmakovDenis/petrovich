@@ -90,8 +90,10 @@ struct AlarmsDetailView: View {
                         .background(c.accent)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Тревоги")

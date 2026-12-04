@@ -942,6 +942,52 @@ enum VehicleActivity: String {
         case .unknown: return "Нет данных"
         }
     }
+
+    /// Значения стенда `GET /v1/fleet/activity` (ON_LINE / STOPPED / OFFLINE).
+    static func fromStand(_ raw: String) -> VehicleActivity {
+        switch raw.uppercased() {
+        case "ON_LINE": return .onLine
+        case "STOPPED": return .standing
+        case "OFFLINE": return .offline
+        default: return .unknown
+        }
+    }
+}
+
+/// Ответ `GET /v1/fleet/activity` — активность парка одним запросом.
+struct FleetActivityResponse: Decodable {
+    var lookbackHours: Int
+    var updatedAt: Date
+    var vehicles: [FleetVehicleActivity]
+
+    enum CodingKeys: String, CodingKey { case lookbackHours, updatedAt, vehicles }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lookbackHours = try c.decode(Int.self, forKey: .lookbackHours)
+        let rawAt = try c.decode(String.self, forKey: .updatedAt)
+        updatedAt = VehicleTelemetry.parseLocalDate(rawAt) ?? Date()
+        vehicles = try c.decode([FleetVehicleActivity].self, forKey: .vehicles)
+    }
+}
+
+struct FleetVehicleActivity: Decodable {
+    var id: String
+    var activity: String
+    var lastContact: Date?
+
+    enum CodingKeys: String, CodingKey { case id, activity, lastContact }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        activity = try c.decode(String.self, forKey: .activity)
+        if let s = try c.decodeIfPresent(String.self, forKey: .lastContact) {
+            lastContact = VehicleTelemetry.parseLocalDate(s)
+        } else {
+            lastContact = nil
+        }
+    }
 }
 
 enum WidgetPeriod: String, CaseIterable, Identifiable {
@@ -998,10 +1044,11 @@ enum HomeWidgetKind: String, CaseIterable, Identifiable {
     }
 
     /// Как Android `WidgetType.wide`: широкие на всю ширину, узкие — по две в ряд.
+    /// На iPhone half-width давит длинные заголовки («Простой с мотором») — idle/alarms/offline тоже wide.
     var isWide: Bool {
         switch self {
-        case .fuel, .fuelTrucks, .overconsumers: return true
-        case .idle, .mileage, .refuels, .standing, .alarms, .offline: return false
+        case .fuel, .fuelTrucks, .overconsumers, .idle, .alarms, .offline: return true
+        case .mileage, .refuels, .standing: return false
         }
     }
 }
@@ -1034,12 +1081,17 @@ struct OfflineSummary: Hashable {
 }
 
 enum WidgetAnalytics {
-    static func overconsumers(items: [DailyVehicleStats], dayCount: Int, minKm: Double = 5, threshold: Double = 0.15) -> OverconsumersReport {
-        let days = Set(items.map(\.day)).sorted()
-        let window = Set(days.suffix(max(1, dayCount)))
+    static func overconsumers(
+        items: [DailyVehicleStats],
+        dayCount: Int,
+        rangeEnd: Date = Date(),
+        minKm: Double = 5,
+        threshold: Double = 0.15
+    ) -> OverconsumersReport {
+        let window = Set(WidgetStatsMath.calendarDayKeys(ending: rangeEnd, count: max(1, dayCount)))
         var acc: [String: (vehicle: Vehicle, fuel: Double, km: Double)] = [:]
         for item in items where window.contains(item.day) {
-            guard item.mileage > 0.05 else { continue }
+            guard item.mileage > 0.01 else { continue } // Android ACTIVITY_EPS
             var cur = acc[item.vehicle.id] ?? (item.vehicle, 0, 0)
             cur.fuel += max(0, item.fuel)
             cur.km += item.mileage
@@ -1061,10 +1113,19 @@ enum WidgetAnalytics {
         return OverconsumersReport(medianRate: median, rows: rows)
     }
 
-    static func offline(items: [DailyVehicleStats], vehicles: [Vehicle], now: Date = Date()) -> OfflineSummary {
-        let freshness: TimeInterval = 6 * 3600
+    /// «Без связи» — freshness 45 мин, как Android `FleetWeek.offline` / `FRESHNESS`.
+    /// При наличии `liveLastContact` берём его (свежее, чем lastSeen в суточных статах).
+    static func offline(
+        items: [DailyVehicleStats],
+        vehicles: [Vehicle],
+        liveLastContact: [String: Date] = [:],
+        now: Date = Date()
+    ) -> OfflineSummary {
+        let freshness = VehicleLiveStatsMath.freshness
         let byVehicle = Dictionary(grouping: items, by: \.vehicle.id)
-        let ids = Set(vehicles.map(\.id)).union(byVehicle.keys)
+        // Как Android FleetWeek.offline(serverItems): только машины из суточных статов —
+        // иначе весь парк без строк widget-stats попадает в «молчит» ложно.
+        let ids = Set(byVehicle.keys)
         var silent: [OfflineEntry] = []
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
@@ -1076,28 +1137,26 @@ enum WidgetAnalytics {
                 ?? vehicles.first(where: { $0.id == id })?.listName
                 ?? id
             let lastSeenRaw = rows.compactMap(\.lastSeen).max()
-            let lastDay = rows.map(\.day).max()
             let lastDate: Date? = {
+                if let live = liveLastContact[id] { return live }
                 if let raw = lastSeenRaw {
                     if let d = df.date(from: String(raw.prefix(19))) { return d }
                     df.dateFormat = "yyyy-MM-dd'T'HH:mm"
                     if let d = df.date(from: String(raw.prefix(16))) { return d }
                     df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
                 }
-                if let day = lastDay {
-                    df.dateFormat = "yyyy-MM-dd"
-                    defer { df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss" }
-                    return df.date(from: day)
-                }
+                // Не подставляем полночь дня — это завышает «давность» и плодит ложных молчунов.
                 return nil
             }()
             if let lastDate, now.timeIntervalSince(lastDate) <= freshness { continue }
             let status: String
             if let lastDate {
                 let hours = Int(now.timeIntervalSince(lastDate) / 3600)
-                status = hours < 1 ? "молчит \(Int(now.timeIntervalSince(lastDate) / 60)) мин" : "молчит \(hours) ч"
+                status = hours < 1
+                    ? "молчит \(max(1, Int(now.timeIntervalSince(lastDate) / 60))) мин"
+                    : "молчит \(hours) ч"
             } else {
-                status = "нет данных за 2 недели"
+                status = "нет свежих данных"
             }
             silent.append(OfflineEntry(id: id, name: name, status: status))
         }
@@ -1106,8 +1165,13 @@ enum WidgetAnalytics {
     }
 
     /// Для карточки на главной — первые 3.
-    static func offlinePreview(items: [DailyVehicleStats], vehicles: [Vehicle], now: Date = Date()) -> OfflineSummary {
-        let full = offline(items: items, vehicles: vehicles, now: now)
+    static func offlinePreview(
+        items: [DailyVehicleStats],
+        vehicles: [Vehicle],
+        liveLastContact: [String: Date] = [:],
+        now: Date = Date()
+    ) -> OfflineSummary {
+        let full = offline(items: items, vehicles: vehicles, liveLastContact: liveLastContact, now: now)
         return OfflineSummary(count: full.count, silent: Array(full.silent.prefix(3)))
     }
 

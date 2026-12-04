@@ -146,12 +146,14 @@ struct ActionView: View {
                     .background(c.surface2)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
+            .buttonStyle(.plain)
 
             if let status {
                 Text(status).font(.caption).foregroundStyle(c.muted)
             }
         }
         .padding(16)
+        .petrovichTabScrollInset()
     }
 
     private func actionRow(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
@@ -225,7 +227,7 @@ struct ActionView: View {
             let tel = try await fleet.loadTelemetry(vehicle: vehicle, from: from, to: to)
             var rows: [(String, String)] = []
             // Предпочитаем зажигание / скорость / датчики — как Android NearbySignals facts.
-            let preferred = ["Ignition", "IgnitionCAN", "Speed", "FuelLevel", "Voltage"]
+            let preferred = ["DIgnition", "DIgnitionCAN", "Ignition", "IgnitionCAN", "Speed", "TankMainFuelLevel", "Voltage"]
             for name in preferred {
                 for (_, table) in tel.tables {
                     if let col = table.columns.first(where: { $0.parameter.name == name }),

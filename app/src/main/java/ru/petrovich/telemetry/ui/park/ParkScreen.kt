@@ -64,14 +64,21 @@ private enum class ParkStatusFilter(val title: String) {
     ALL("Все"), PROBLEM("Проблемы"), ON_LINE("На линии"), STOPPED("Стоят"), OFFLINE("Без связи"),
 }
 
-private data class ParkRow(val vehicle: Vehicle, val stats: VehicleStats?) {
-    val bucket: ParkStatusFilter get() = when {
+private data class ParkRow(
+    val vehicle: Vehicle,
+    val stats: VehicleStats?,
+    /** false — телеметрия ещё не пришла (не путать с offline после ошибки). */
+    val loaded: Boolean,
+) {
+    /** Активность как на главной — без вычитания «Проблем». null = ещё грузится. */
+    val activityBucket: ParkStatusFilter? get() = when {
+        !loaded -> null
         stats == null -> ParkStatusFilter.OFFLINE
-        worstSeverity != null -> ParkStatusFilter.PROBLEM
         stats.activity == VehicleActivity.ON_LINE -> ParkStatusFilter.ON_LINE
         stats.activity == VehicleActivity.STOPPED -> ParkStatusFilter.STOPPED
         else -> ParkStatusFilter.OFFLINE
     }
+    val inProblems: Boolean get() = worstSeverity != null
     var worstSeverity: Severity? = null
 }
 
@@ -109,7 +116,10 @@ fun ParkScreen(onOpenVehicle: (vehicleId: String) -> Unit) {
     }
 
     val rows = remember(vehicles, statsById, pendingSeverity) {
-        vehicles.map { v -> ParkRow(v, statsById[v.id]).also { it.worstSeverity = pendingSeverity[v.id] } }
+        vehicles.map { v ->
+            ParkRow(v, statsById[v.id], loaded = statsById.containsKey(v.id))
+                .also { it.worstSeverity = pendingSeverity[v.id] }
+        }
     }
     val groups = remember(vehicles) { vehicles.mapNotNull { it.group }.distinct().sorted() }
 
@@ -117,11 +127,17 @@ fun ParkScreen(onOpenVehicle: (vehicleId: String) -> Unit) {
     val filtered = remember(rows, query, statusFilter, baseFilter) {
         val q = normalize(query.trim())
         rows.filter { row ->
-            (statusFilter == ParkStatusFilter.ALL || row.bucket == statusFilter) &&
+            val statusOk = when (statusFilter) {
+                ParkStatusFilter.ALL -> true
+                ParkStatusFilter.PROBLEM -> row.inProblems
+                ParkStatusFilter.ON_LINE, ParkStatusFilter.STOPPED, ParkStatusFilter.OFFLINE ->
+                    row.activityBucket == statusFilter
+            }
+            statusOk &&
                 (baseFilter == null || row.vehicle.group == baseFilter) &&
                 (q.isEmpty() || normalize(row.vehicle.label).contains(q) ||
                     row.vehicle.plate?.let { normalize(it).contains(q) } == true)
-        }.sortedWith(compareBy({ bucketOrder(it.bucket) }, { it.vehicle.shortLabel }))
+        }.sortedWith(compareBy({ sortOrder(row = it) }, { it.vehicle.shortLabel }))
     }
 
     Scaffold(
@@ -165,7 +181,12 @@ fun ParkScreen(onOpenVehicle: (vehicleId: String) -> Unit) {
 
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(ParkStatusFilter.entries) { f ->
-                    val count = if (f == ParkStatusFilter.ALL) rows.size else rows.count { it.bucket == f }
+                    val count = when (f) {
+                        ParkStatusFilter.ALL -> rows.size
+                        ParkStatusFilter.PROBLEM -> rows.count { it.inProblems }
+                        ParkStatusFilter.ON_LINE, ParkStatusFilter.STOPPED, ParkStatusFilter.OFFLINE ->
+                            rows.count { it.activityBucket == f }
+                    }
                     PChip("${f.title} $count", selected = statusFilter == f, onClick = { statusFilter = f })
                 }
             }
@@ -197,12 +218,12 @@ fun ParkScreen(onOpenVehicle: (vehicleId: String) -> Unit) {
     }
 }
 
-private fun bucketOrder(b: ParkStatusFilter) = when (b) {
-    ParkStatusFilter.PROBLEM -> 0
-    ParkStatusFilter.OFFLINE -> 1
-    ParkStatusFilter.STOPPED -> 2
-    ParkStatusFilter.ON_LINE -> 3
-    ParkStatusFilter.ALL -> 4
+private fun sortOrder(row: ParkRow): Int = when {
+    row.inProblems -> 0
+    row.activityBucket == ParkStatusFilter.OFFLINE -> 1
+    row.activityBucket == ParkStatusFilter.STOPPED -> 2
+    row.activityBucket == ParkStatusFilter.ON_LINE -> 3
+    else -> 4
 }
 
 /** x452 → X452: латиница/кириллица визуально неотличимы — ищем без разницы между ними. */

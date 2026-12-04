@@ -98,6 +98,7 @@ struct WidgetsCatalogView: View {
                 }
             }
             .padding(16)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Сводка на главной")

@@ -339,12 +339,14 @@
 		}; name = Release; };
 		B6DED209CBBB422FBCBCDF78 = {isa = XCBuildConfiguration; buildSettings = {
 			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-			CODE_SIGN_ENTITLEMENTS = Petrovich/Resources/Petrovich.entitlements;
+			CODE_SIGN_ENTITLEMENTS = Petrovich/Resources/Petrovich.Debug.entitlements;
+			SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DISABLE_APNS";
 			CODE_SIGN_STYLE = Automatic;
+			DEVELOPMENT_TEAM = 3A4HAYX662;
 			CURRENT_PROJECT_VERSION = 1;
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = Petrovich/Resources/Info.plist;
-			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
 			MARKETING_VERSION = 0.1.0;
 			PRODUCT_BUNDLE_IDENTIFIER = ru.petrovich.telemetry;
 			PRODUCT_NAME = "$(TARGET_NAME)";
@@ -357,11 +359,13 @@
 		45B2AD8034894D1A99F7D9E4 = {isa = XCBuildConfiguration; buildSettings = {
 			ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 			CODE_SIGN_ENTITLEMENTS = Petrovich/Resources/Petrovich.entitlements;
+			SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DISABLE_APNS";
 			CODE_SIGN_STYLE = Automatic;
+			DEVELOPMENT_TEAM = 3A4HAYX662;
 			CURRENT_PROJECT_VERSION = 1;
 			GENERATE_INFOPLIST_FILE = NO;
 			INFOPLIST_FILE = Petrovich/Resources/Info.plist;
-			LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
 			MARKETING_VERSION = 0.1.0;
 			PRODUCT_BUNDLE_IDENTIFIER = ru.petrovich.telemetry;
 			PRODUCT_NAME = "$(TARGET_NAME)";

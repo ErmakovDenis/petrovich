@@ -112,11 +112,20 @@ fun ProblemsScreen(
         if (scanning) return
         scanning = true
         scope.launch {
-            val msg = runCatchingCancellable { ServiceLocator.anomalyScanner.scan(lookbackHours = 24) }.fold(
+            val prefs = ServiceLocator.settings.current()
+            // Фон на стенде — poll ленты; иначе полный scan (телеметрия по машинам).
+            val msg = runCatchingCancellable {
+                if (prefs.backgroundOnServer) ServiceLocator.anomalyScanner.poll()
+                else ServiceLocator.anomalyScanner.scan(lookbackHours = 24)
+            }.fold(
                 onSuccess = { r ->
                     buildString {
-                        append("Проверено машин: ${r.checkedVehicles}, новых проблем: ${r.newAnomalies.size}")
-                        if (r.errors.isNotEmpty()) append(". Ошибок: ${r.errors.size}")
+                        if (prefs.backgroundOnServer) {
+                            append("Лента обновлена, новых проблем: ${r.newAnomalies.size}")
+                        } else {
+                            append("Проверено машин: ${r.checkedVehicles}, новых проблем: ${r.newAnomalies.size}")
+                            if (r.errors.isNotEmpty()) append(". Ошибок: ${r.errors.size}")
+                        }
                         when (ServiceLocator.settings.current().anomalyFeedSource) {
                             FeedSource.RULES -> append(". Антифрод недоступен — показаны общие правила")
                             FeedSource.API_CACHE -> append(". Антифрод недоступен — показан последний снимок")

@@ -360,15 +360,36 @@ docker compose exec -e FS_EVAL_API_KEY=test fleet_service python -m fleet_servic
   в `FS_PREDICTIVE_TIMEOUT_SECONDS`, не дождались — статус `unavailable` «перегружен». Так же, без повтора,
   стенд принимает `503` самой аналитики (её предел `PA_MAX_CONCURRENCY`, `predictive_antifraud/README.md`).
 - **Фоновая проверка уступает.** Её запросы получают место, только если запросов пользователей в очереди нет, и
-  занимают не больше половины мест. Исключение: загрузку телеметрии, начатую фоном, интерактивный запрос того же
-  ключа ждёт (одна загрузка на ключ в кэше).
+  занимают не больше половины мест. Если `autograph.waiting > 0` или admission телеметрии почти полон — фон не
+  стартует тяжёлый `GetTripTables` (правила/виджеты), пока интерактив не разгрузится. Исключение: загрузку
+  телеметрии, начатую фоном, интерактивный запрос того же ключа ждёт (одна загрузка на ключ в кэше).
 - **Повторы AutoGRAPH** — пауза `FS_AUTOGRAPH_RETRY_DELAY_SECONDS · 2^(n-1)`, не больше
   `FS_AUTOGRAPH_RETRY_MAX_SECONDS`, умноженная на случайное 0,5…1: при массовом сбое повторы не приходят разом.
 
 Значения по умолчанию — стартовые: потолок даёт нагрузочный тест (throughput перестаёт расти, p95 резко растёт).
-У `/v1/telemetry`, `/v1/anomalies/check`, `/scan`, `/import` своей очереди с отказом нет — их ограничивает только
-общий предел внешних вызовов (ожидание места не ограничено по числу ждущих). Пределы — в памяти процесса: при
-нескольких репликах их нужно переносить в общее хранилище.
+- **`GET /v1/telemetry`.** Admission как у чата: `FS_TELEMETRY_CONCURRENCY` одновременных запросов и
+  `FS_TELEMETRY_QUEUE_MAX` ожидающих; очередь полна — сразу **503** с `Retry-After` (метрика
+  `telemetry_queue_full`). Иначе шторм приложений (парк × машины) копит корутины без границы, пока ждут
+  `FS_AUTOGRAPH_CONCURRENCY`, и стенд перестаёт принимать новые TCP.
+- **`POST /v1/anomalies/scan` и `/check`.** Admission: `FS_SCAN_HTTP_CONCURRENCY` / `FS_SCAN_HTTP_QUEUE_MAX` →
+  503 (`scan_queue_full`).
+- **AutoGRAPH / predictive.** Кроме concurrency — потолок очереди ждущих: `FS_AUTOGRAPH_QUEUE_MAX`,
+  `FS_PREDICTIVE_QUEUE_MAX`. Сверх — сразу отказ (`*_no_slot`), без бесконечного wait корутин.
+- **`GET /v1/fleet/activity`.** Один ответ с активностью всего парка за короткое окно (`lookbackHours`, по
+  умолчанию `FS_FLEET_ACTIVITY_DEFAULT_LOOKBACK_HOURS`, потолок `FS_FLEET_ACTIVITY_MAX_LOOKBACK_HOURS`). Внутри —
+  общий предел AutoGRAPH и кэш ответа (`FS_FLEET_ACTIVITY_CACHE_TTL_SECONDS`, сетка
+  `FS_FLEET_ACTIVITY_CACHE_GRID_MINUTES`); слоты admission `/v1/telemetry` не занимает. Клиентам «Главная»/«Парк»
+  лучше ходить сюда, а не N раз в `/v1/telemetry`.
+- У `/import` своей очереди с отказом нет — его ограничивает общий предел внешних вызовов. Пределы — в памяти
+  процесса: при нескольких репликах их нужно переносить в общее хранилище.
+
+### Алерты (Prometheus)
+
+Смотреть: `fleet_queue_depth{limiter="autograph|telemetry|scan"}`, `fleet_http_503`,
+`fleet_rejections_total{reason=~".*_queue_full|.*_no_slot"}`. Алерты `AutographQueueBacklog` /
+`TelemetryAdmissionBacklog` / `HighShareOf503` — в `ml/monitoring/alerts.yml`. Рост waiting до queueMax и всплеск
+503 — признак шторма; TCP connect timeout при живом DNS — часто OOM/рестарт (`mem_limit` контейнера) или
+исчерпание backlog/`worker_connections` на прокси.
 
 ## Кэш по смыслу данных
 

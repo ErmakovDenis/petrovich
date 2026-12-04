@@ -135,6 +135,7 @@ struct ProblemsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
+            .petrovichTabScrollInset()
         }
         .background(c.bg.ignoresSafeArea())
         .navigationTitle("Проблемы")
@@ -155,15 +156,15 @@ struct ProblemsView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if let scanBanner {
-                Text(scanBanner)
+            if let bannerText = scanBanner {
+                Text(bannerText)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(c.ink)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .frame(maxWidth: .infinity)
                     .background(c.surface2)
-                    .onTapGesture { scanBanner = nil }
+                    .onTapGesture { self.scanBanner = nil }
             }
         }
         .refreshable { await fleet.loadAnomalies() }

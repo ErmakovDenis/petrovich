@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..config import Settings, get_settings
+from ..limits import Limits
 from ..rules.check import AnomalyCheckService
 from ..schemas.anomalies import CheckRequest, CheckResponse
 from ..schemas.contract import Severity
@@ -23,6 +24,7 @@ from ..telemetry.service import PeriodInvalid, TelemetryService, VehicleNotFound
 from .deps import (
     UserSession,
     get_check_service,
+    get_limits,
     get_scan_service,
     get_store,
     get_telemetry_service,
@@ -46,13 +48,17 @@ async def check(
     request: CheckRequest,
     user: User,
     service: Annotated[AnomalyCheckService, Depends(get_check_service)],
+    limits: Annotated[Limits, Depends(get_limits)],
 ) -> CheckResponse:
     """Аномалии машины за период: правила (как BaselineAnomalyDetector) и аналитика predictive_antifraud.
-    Результат не сохраняется (для сохранения — /scan); статус аналитики — в `analytics` и `modelsReady`."""
+    Результат не сохраняется (для сохранения — /scan); статус аналитики — в `analytics` и `modelsReady`.
+    Одновременных check/scan — FS_SCAN_HTTP_*; очередь полна — 503 + Retry-After."""
     try:
-        result = await service.check(
-            user.session, user.schema_id, request.vehicle_id, request.from_, request.to, request.utc_offset_minutes
-        )
+        async with limits.scan.slot():
+            result = await service.check(
+                user.session, user.schema_id, request.vehicle_id, request.from_, request.to,
+                request.utc_offset_minutes,
+            )
     except PeriodInvalid as e:
         raise HTTPException(UNPROCESSABLE, str(e)) from None
     except VehicleNotFound as e:
@@ -110,15 +116,22 @@ async def list_anomalies(
 
 
 @router.post("/scan", response_model=ScanResponse, response_model_by_alias=True)
-async def scan(request: ScanRequest, user: User, scans: Scans) -> ScanResponse:
+async def scan(
+    request: ScanRequest,
+    user: User,
+    scans: Scans,
+    limits: Annotated[Limits, Depends(get_limits)],
+) -> ScanResponse:
     """Проверка с сохранением на канонической сетке: машины пользователя (или vehicleIds) за период. Ошибка одной
     машины — в её результате (ok=false), остальные проверяются. fallbackRules — при недоступности API Антифрод
-    считать аномалии общими правилами (иначе — последний кэш API)."""
+    считать аномалии общими правилами (иначе — последний кэш API).
+    Одновременных check/scan — FS_SCAN_HTTP_*; очередь полна — 503 + Retry-After."""
     try:
-        return await scans.scan(
-            user.session, user.schema_id, request.vehicle_ids, request.from_, request.to,
-            request.utc_offset_minutes, fallback_rules=request.fallback_rules,
-        )
+        async with limits.scan.slot():
+            return await scans.scan(
+                user.session, user.schema_id, request.vehicle_ids, request.from_, request.to,
+                request.utc_offset_minutes, fallback_rules=request.fallback_rules,
+            )
     except PeriodInvalid as e:
         raise HTTPException(UNPROCESSABLE, str(e)) from None
 
