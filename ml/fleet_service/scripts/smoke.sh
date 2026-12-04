@@ -143,7 +143,7 @@ curl -fsS "$BASE/health" | json_check 'd["breakers"]["llm"] == "open" and d["res
 echo "  ответ при открытом breaker за ${elapsed_ms} мс, запросов к OpenRouter: 0"
 
 step "через FS_BREAKER_OPEN_SECONDS — пробный запрос к OpenRouter, ответ основной модели без пометки"
-sleep 4
+sleep 21
 fakes_api /openrouter/_failures '[]' >/dev/null
 reply=$(curl -fsS -H 'Content-Type: application/json' "${AUTH[@]}" -d "$QUESTION" "$BASE/v1/chat")
 echo "$reply" | json_check '"средний уровень топлива 250.0 л" in d["reply"] and "'"$NOTICE"'" not in d["reply"]' \
@@ -165,9 +165,9 @@ grep -q 'машина veh-1, 2026-09-07 00:00:00 — 2026-09-14 00:00:00 — и�
     || fail "в логе нет ответа из кэша за прошлую неделю"
 
 CHECK='{"vehicleId":"veh-2","from":"2026-09-16T06:00:00","to":"2026-09-16T12:00:00","utcOffsetMinutes":300}'
-step "POST /v1/anomalies/check → правила нашли перегрев, модели аналитики не загружены"
+step "POST /v1/anomalies/check → правила нашли слив топлива, модели аналитики не загружены"
 curl -fsS -H 'Content-Type: application/json' "${AUTH[@]}" -d "$CHECK" "$BASE/v1/anomalies/check" | json_check \
-    'd["rulesAnomalies"] == 6 and d["anomalies"][0]["id"] == "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T06:30"
+    'd["rulesAnomalies"] == 6 and d["anomalies"][0]["id"] == "rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T06:30"
      and d["analytics"]["predictive"]["status"] == "not_ready" and d["modelsReady"] is False' \
     || fail "проверка veh-2"
 
@@ -199,7 +199,7 @@ step "GET /v1/anomalies → лента из хранилища без дубли
 curl -fsS "${AUTH[@]}" "$BASE/v1/anomalies?$STORE_PERIOD" | json_check \
     'd["total"] == 6 and len({a["id"] for a in d["items"]}) == 6' || fail "лента из хранилища"
 
-ID='rule|overheat|veh-2|TemperatureCOOL|2026-09-16T01:30Z'
+ID='rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T01:30Z'
 ENC_ID=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$ID")
 step "POST /v1/anomalies/{id}/resolve → ложная тревога, кто решил — из X-User-Name"
 curl -fsS -H 'Content-Type: application/json' "${AUTH[@]}" -H 'X-User-Name: %D0%9F%D0%B5%D1%82%D1%80%D0%BE%D0%B2' \
@@ -222,8 +222,8 @@ echo "  ответ: $reply"
 
 step "POST /v1/anomalies/import → решение с устройства перенесено, несопоставленное — в отчёте"
 IMPORT='{"utcOffsetMinutes":300,"items":[
-  {"localId":"rule|overheat|veh-2|TemperatureCOOL|2026-09-16T07:30","vehicleId":"veh-2","kind":"overheat",
-   "parameterName":"TemperatureCOOL","eventTime":"2026-09-16T07:30","resolution":"CONFIRMED"},
+  {"localId":"rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T07:30","vehicleId":"veh-2","kind":"fuel_drain",
+   "parameterName":"TankMainFuelDnVol","eventTime":"2026-09-16T07:30","resolution":"CONFIRMED"},
   {"localId":"rule|drain|veh-2|FuelDrainVolume|2026-09-16T07:00","vehicleId":"veh-2","kind":"drain",
    "parameterName":"FuelDrainVolume","eventTime":"2026-09-16T07:00","resolution":"CONFIRMED"}]}'
 curl -fsS -H 'Content-Type: application/json' "${AUTH[@]}" -d "$IMPORT" "$BASE/v1/anomalies/import" | json_check \
@@ -251,7 +251,7 @@ curl -fsS "${AUTH[@]}" "$BASE/v1/anomalies?utcOffsetMinutes=300&vehicleId=veh-2&
     'd["total"] >= 2 and all(a["title"] for a in d["items"])' || fail "фоновая проверка не пополнила ленту"
 
 step "POST /v1/notifications/claim → одно уведомление на пользователя на двух устройствах"
-CLAIM='"ids":["rule|overheat|veh-2|TemperatureCOOL|2026-09-16T01:30Z","rule|overheat|veh-2|TemperatureCOOL|2026-09-16T02:30Z"]'
+CLAIM='"ids":["rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T01:30Z","rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T02:30Z"]'
 curl -fsS -H 'Content-Type: application/json' "${AUTH[@]}" "${PETR[@]}" -d "{\"deviceId\":\"$DEVICE\",$CLAIM}" \
     "$BASE/v1/notifications/claim" | json_check 'len(d["ids"]) == 2' || fail "отметка уведомлений"
 curl -fsS -H 'Content-Type: application/json' "${AUTH[@]}" "${PETR[@]}" \
@@ -306,7 +306,8 @@ curl -fsS -H 'Content-Type: application/json' "${AUTH[@]}" -d "$CHECK" "$BASE/v1
     || fail "проверка без аналитики"
 
 step "неверный адрес OpenRouter (FS_OPENROUTER_BASE_URL) при заданном резерве → чат отвечает через резерв"
-SMOKE_OPENROUTER_URL=http://openrouter.invalid/api/v1 "${COMPOSE[@]}" up -d --wait --wait-timeout 180 \
+# Закрытый порт fakes воспроизводит сетевой отказ без ожидания внешнего DNS.
+SMOKE_OPENROUTER_URL=http://fakes:1/openrouter/api/v1 "${COMPOSE[@]}" up -d --wait --wait-timeout 180 \
     --force-recreate llm_proxy_config llm_proxy >/dev/null 2>&1
 reply=$(curl -fsS -H 'Content-Type: application/json' "${AUTH[@]}" -d "$QUESTION" "$BASE/v1/chat")
 echo "$reply" | json_check '"средний уровень топлива 250.0 л" in d["reply"] and "'"$NOTICE"'" in d["reply"]' \

@@ -186,7 +186,7 @@ Android шифрует pointer и один pending-запрос, Telegram сох
 `/delete_conversation confirm`; история доступна только реальному владельцу личного чата.
 Карточки писем используют актуальное состояние сервера и отдельное явное подтверждение отправки.
 
-- `POST /v2/conversations` с `channel: android|telegram` — пустой разговор своего канала.
+- `POST /v2/conversations` с `channel: android|ios|telegram` — пустой разговор своего канала.
 - `GET /v2/conversations`, `GET /v2/conversations/{id}` — список и текущая версия.
 - `GET /v2/conversations/{id}/messages?limit=50&offset=0` — сообщения и актуальные карточки писем.
 - `DELETE /v2/conversations/{id}` — удалить переписку, отдельно от профиля и aliases.
@@ -494,7 +494,10 @@ docker compose exec -e FS_EVAL_API_KEY=test fleet_service python -m fleet_servic
 ### Детекция через API Антифрод «Petrovich AI» (только на стенде)
 
 Подключение к API — на стенде через `FS_PETROVICH_AI_URL`, `FS_PETROVICH_AI_USER` и `FS_PETROVICH_AI_PASSWORD`
-(логин/пароль удобно править в `.env`; приложение к API напрямую не ходит). Проверка с сохранением
+(логин/пароль удобно править в `.env`; приложение к API напрямую не ходит). Авторизация по контракту сервиса:
+вход `POST /api/v1/auth/login` выдаёт cookie-сессию (`petrovich_session`, 30 дней), лента и остальные пути
+принимают только её — HTTP Basic больше не работает; клиент входит повторно, когда API ответил 401. Проверка с
+сохранением
 (`/v1/anomalies/scan` и фоновая проверка для Telegram) берёт аномалии из ленты
 `GET /api/v1/anomaly-events` — одним запросом на проход, со страницами по 200 (потолок 2000). События маппятся
 в общую модель: id `api|<тип>|<машина>|<параметр>|<время>` (канонический id строит хранилище), заголовки видов

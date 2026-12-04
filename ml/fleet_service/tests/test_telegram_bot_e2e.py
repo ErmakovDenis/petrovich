@@ -35,7 +35,7 @@ def test_bot_end_to_end(client):  # noqa: F811
     [hello] = call(bot.start, CHAT_ID, code)
     assert "Вы подключены к схеме «Колонна» как Пётр." in hello.text and "Машин: 2." in hello.text
 
-    # Фоновая проверка стенда нашла перегрев — карточки приходят в чат по выдаче.
+    # Фоновая проверка стенда нашла слив топлива — карточки приходят в чат по выдаче.
     scan(client)
     client.app.state.telegram_notifier.clock = lambda: int(datetime.now().timestamp() * 1000)
     notices = call(bot.outbox)
@@ -48,7 +48,7 @@ def test_bot_end_to_end(client):  # noqa: F811
     key = card.buttons[0][0].data.split(":")[1]
     answer = call(bot.callback, CHAT_ID, f"fr:{key}:1", "")
     assert answer.toast == "Отмечено: ложная тревога"
-    assert answer.replies[0].text.startswith("<b>Ложная тревога · Ошибка датчика</b>\nУрал NEXT А001АА, перегрев")
+    assert answer.replies[0].text.startswith("<b>Ложная тревога · Ошибка датчика</b>\nУрал NEXT А001АА, слив топлива")
     assert "\nОтметил: Пётр, " in answer.replies[0].text
     problems = call(bot.problems, CHAT_ID)
     assert problems.text.startswith("<b>Ждут решения: 2</b>")

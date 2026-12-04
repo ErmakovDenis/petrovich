@@ -379,7 +379,7 @@ conversations = Table(
     Column("deleted_at", BigInteger),
     ForeignKeyConstraint(["principal_id", "tenant_id"], ["principal_scopes.principal_id", "principal_scopes.tenant_id"]),
     Column("style_overrides", Text, nullable=False, server_default="{}"),
-    CheckConstraint("channel IN ('android','telegram')", name="ck_conversations_channel"),
+    CheckConstraint("channel IN ('android','ios','telegram')", name="ck_conversations_channel"),
     CheckConstraint("version >= 0", name="ck_conversations_version"),
     Index("ix_conversations_owner", "tenant_id", "principal_id", "updated_at"),
 )

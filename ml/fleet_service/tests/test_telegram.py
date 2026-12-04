@@ -11,7 +11,7 @@ from fleet_service.background.crypto import generate_key
 from fleet_service.telegram.sessions import NO_ACCESS
 
 from .conftest import AUTH, ask, test_settings
-from .fakes import LOGIN_PASSWORD, OTHER_TOKEN, SCHEMA_ID, VALID_TOKEN
+from .fakes import FAKE_AI_PASSWORD, FAKE_AI_USER, LOGIN_PASSWORD, OTHER_TOKEN, PETROVICH_AI_EVENTS, SCHEMA_ID, VALID_TOKEN
 
 KEY = generate_key()
 BOT_TOKEN = "bot-secret"
@@ -20,7 +20,7 @@ DEVICE = "device-aaaaaaaaaaaa"
 OTHER_DEVICE = "device-bbbbbbbbbbbb"
 OFFSET = 300
 CHAT = "1001"
-# Окно фоновой проверки — 06:00–09:00 16.09 по местному времени (UTC+5): перегрев veh-2 в 06:30, 07:30 и 08:30.
+# Окно фоновой проверки — 06:00–09:00 16.09 по местному времени (UTC+5): слив у veh-2 в 06:30, 07:30 и 08:30.
 SCAN_UTC = datetime(2026, 9, 16, 4, 0)
 
 
@@ -341,14 +341,19 @@ def test_resolved_and_unselected_vehicles_are_not_sent(client):
     assert outbox(client)["notices"] == []
 
 
-def test_warnings_are_skipped_in_quiet_hours(make_client):
-    # 108 °C ниже порога «критично» 110 °C — предупреждения.
-    with make_client(settings(rules={"overheat_critical_celsius": 110}), background_loop=False) as client:
+def test_warnings_are_skipped_in_quiet_hours(make_client, fakes):
+    # WARNING приходят из ленты (буксировка veh-2). В тихие часы 22–07 они пропускаются и потом не досылаются.
+    fakes.state.petrovich_ai = "ok"
+    fakes.state.petrovich_ai_events = PETROVICH_AI_EVENTS
+    with make_client(settings(petrovich_ai_url="http://fakes/petrovich", petrovich_ai_user=FAKE_AI_USER,
+                              petrovich_ai_password=FAKE_AI_PASSWORD), background_loop=False) as client:
         grant(client)
         connect(client)
+        subscribe(client, vehicleIds=["veh-2"])
         scan(client)
-        # 23:00 — тихие часы 22–07 по умолчанию: предупреждения пропущены и потом не досылаются.
+        # 23:00 — тихие часы: предупреждение пропущено…
         assert outbox(client, local_hour=23)["notices"] == []
+        # …и в 12:00 не досылается.
         assert outbox(client, local_hour=12)["notices"] == []
 
 
@@ -359,19 +364,36 @@ def test_critical_comes_in_quiet_hours(client):
     assert len(outbox(client, local_hour=23)["notices"]) == 3
 
 
-def test_daily_limit_and_switched_off_warnings(make_client):
-    with make_client(settings(rules={"overheat_critical_celsius": 110}), background_loop=False) as client:
+def test_daily_limit_and_muted_kind(make_client, fakes):
+    """Дневной лимит обрезает не-критичные уведомления; у второго чата вид событий выключен.
+    WARNING в тесте даёт лента (fallback-правила дают только CRITICAL): три буксировки veh-2 за окно проверки."""
+    fakes.state.petrovich_ai = "ok"
+    fakes.state.petrovich_ai_events = [_towing_event(i, hour) for i, hour in enumerate((1, 2, 3))]
+    with make_client(settings(petrovich_ai_url="http://fakes/petrovich", petrovich_ai_user=FAKE_AI_USER,
+                              petrovich_ai_password=FAKE_AI_PASSWORD), background_loop=False) as client:
         grant(client)
         connect(client)
         subscribe(client, dailyLimit=2)
         scan(client)
         assert len(outbox(client)["notices"]) == 2
+        # Час спустя новых событий нет — уведомлений нет.
         scan(client, SCAN_UTC + timedelta(hours=1))
         assert outbox(client)["notices"] == []
         connect(client, chat_id="2002")
-        subscribe(client, chat_id="2002", warnings=False)
+        subscribe(client, chat_id="2002", mutedKinds=["towing"])
+        # Окно 08:00–11:00: новая буксировка в 09:20. Лимит первого чата исчерпан, вид второго выключен.
+        fakes.state.petrovich_ai_events.append(_towing_event(4, 4))
         scan(client, SCAN_UTC + timedelta(hours=2))
         assert [n["chatId"] for n in outbox(client)["notices"]] == []
+
+
+def _towing_event(i: int, utc_hour: int) -> dict:
+    """Событие ленты «буксировка» для veh-2 (WARNING): начало в [utc_hour]:20 UTC = [utc_hour+5]:20 местного."""
+    return {"id": 27920 + i, "vehicle_id": 167, "vehicle": "Урал NEXT А001АА", "organization_id": 2,
+            "organization": "Колонна 1", "kind": "towing", "title": "towing", "severity": "med", "status": "new",
+            "started_at": f"2026-09-16T{utc_hour:02d}:20:00+00:00", "ended_at": None,
+            "volume_l": None, "metric": None, "metric_unit": None,
+            "producer_name": "towing_rules", "producer_version": "prototype-v3", "is_synthetic": False}
 
 
 def test_too_many_events_are_summed_up(make_client):
@@ -404,8 +426,8 @@ def test_lost_access_is_reported_once(client, fakes):
 def test_muted_kind_is_not_sent_even_if_critical(client):
     grant(client)
     connect(client)
-    subscribe(client, mutedKinds=["overheat", " overheat ", ""])
-    assert client.get("/v1/telegram/me", headers=chat()).json()["subscription"]["mutedKinds"] == ["overheat"]
+    subscribe(client, mutedKinds=["fuel_drain", " fuel_drain ", ""])
+    assert client.get("/v1/telegram/me", headers=chat()).json()["subscription"]["mutedKinds"] == ["fuel_drain"]
     scan(client)
     assert outbox(client)["notices"] == []
 
@@ -417,7 +439,7 @@ def test_repeats_are_skipped_and_counted(client):
     scan(client)
     [first] = outbox(client, local_hour=12)["notices"]
     assert first["anomaly"]["eventTime"] == "2026-09-16T06:30" and first["repeats"] == 0
-    # Час спустя тот же перегрев — повтор внутри окна.
+    # Час спустя тот же слив — повтор внутри окна.
     scan(client, SCAN_UTC + timedelta(hours=1))
     assert outbox(client, local_hour=13)["notices"] == []
     # Окно прошло: приходит, с числом пропущенных повторов (07:30, 08:30, 09:30).
@@ -461,8 +483,8 @@ def test_problems_follow_list_settings(client):
     subscribe(client, vehicleIds=["veh-1"])
     assert problems(periodHours=None)["total"] == 3  # все машины, что видны, — выбор машин не действует
     assert problems(subscribedOnly=True)["total"] == 0
-    # Выключенное событие не показывается и без «только выбранные машины».
-    subscribe(client, vehicleIds=None, mutedKinds=["overheat"])
+    # Выключенный вид не показывается и без «только выбранные машины».
+    subscribe(client, vehicleIds=None, mutedKinds=["fuel_drain"])
     assert problems(subscribedOnly=False)["total"] == 0
 
 
@@ -495,7 +517,7 @@ def test_daily_report_comes_once_at_its_time(client):
     assert report["total"] == 3 and report["open"] == 3
     assert report["analyticsUnavailable"] is False
     [group] = report["groups"]
-    assert group["title"] == "Перегрев двигателя" and group["count"] == 3
+    assert group["title"] == "Слив топлива" and group["count"] == 3
     assert [e["eventTime"] for e in group["items"]] == ["2026-09-16T08:30", "2026-09-16T07:30", "2026-09-16T06:30"]
     # Сегодня уже был; завтра — снова.
     assert pull_at(client, WEDNESDAY_10 + timedelta(minutes=30))["daily"] == []
@@ -539,8 +561,8 @@ def test_weekly_summary_on_monday(client):
     [week] = pull_at(client, monday)["weekly"]
     assert (week["weekFrom"], week["weekTo"]) == ("2026-09-14", "2026-09-20")
     assert (week["total"], week["previousTotal"], week["falseAlarms"], week["open"]) == (3, 0, 1, 2)
-    assert week["kinds"] == [{"name": "Перегрев двигателя", "count": 3, "detail": None}]
-    assert week["topVehicles"][0]["detail"] == "Перегрев двигателя"
+    assert week["kinds"] == [{"name": "Слив топлива", "count": 3, "detail": None}]
+    assert week["topVehicles"][0]["detail"] == "Слив топлива"
     assert (week["vehicles"], week["quietVehicles"]) == (2, 1)
     assert pull_at(client, monday + timedelta(minutes=5))["weekly"] == []
 

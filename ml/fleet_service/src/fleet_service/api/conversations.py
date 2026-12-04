@@ -122,10 +122,11 @@ def translate(error):
 
 @router.post("/conversations", response_model=ConversationView)
 async def create(body: CreateConversation, request: Request, user: User):
-    if body.channel != user.channel:
+    allowed = {"android", "ios"} if user.channel == "android" else {user.channel}
+    if body.channel not in allowed:
         raise HTTPException(422, "Канал разговора не соответствует подтверждённому клиенту")
     repo = repository(request)
-    cid = await repo.create_conversation(user.principal, user.channel)
+    cid = await repo.create_conversation(user.principal, body.channel)
     return ConversationView.model_validate(await repo.metadata(user.principal, cid))
 
 
@@ -282,10 +283,16 @@ async def chat(body: DurableChatRequest, request: Request, response: Response, u
                 visible = {
                     v.id for v in await telemetry.fresh_vehicles(user.session, user.principal.tenant_id)
                 }
+                channel = user.channel
+                if body.conversation_id is not None and channel == "android":
+                    # Личность приложения общая для Android и iOS; канал задан при создании разговора.
+                    meta = await repo.metadata(user.principal, body.conversation_id)
+                    if meta["channel"] in {"android", "ios"}:
+                        channel = meta["channel"]
                 turn, acquired = await repo.claim(
                     user.principal,
                     body,
-                    user.channel,
+                    channel,
                     visible,
                     int((settings.chat_timeout_seconds + 30) * 1000),
                 )

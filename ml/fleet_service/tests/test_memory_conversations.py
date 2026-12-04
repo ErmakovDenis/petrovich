@@ -51,10 +51,29 @@ def post(client, bound, body):
     return client.post("/v2/chat", headers=headers(bound), json=body)
 
 
-def create(client, bound):
-    response = client.post("/v2/conversations", headers=headers(bound), json={"channel": "android"})
+def create(client, bound, channel: str = "android"):
+    response = client.post("/v2/conversations", headers=headers(bound), json={"channel": channel})
     assert response.status_code == 200, response.text
     return response.json()["id"]
+
+
+def test_ios_channel_creates_separate_conversation(make_client):
+    with make_client(config(), llm=FakeLLM(text("ok"))) as client:
+        bound = enroll(client)
+        android_id = create(client, bound, "android")
+        ios_id = create(client, bound, "ios")
+        assert android_id != ios_id
+        ios_meta = client.get(f"/v2/conversations/{ios_id}", headers=headers(bound))
+        assert ios_meta.status_code == 200
+        assert ios_meta.json()["channel"] == "ios"
+        body = question(ios_id)
+        result = post(client, bound, body)
+        assert result.status_code == 200, result.text
+        assert result.json()["conversationId"] == ios_id
+        assert post(client, bound, body).json() == result.json()
+        assert len(client.app.state.agent._llm.calls) == 1
+        assert client.get(f"/v2/conversations/{android_id}", headers=headers(bound)).json()["version"] == 0
+        assert client.post("/v2/conversations", headers=headers(bound), json={"channel": "telegram"}).status_code == 422
 
 
 def test_restart_replay_and_two_devices_share_owned_history(make_client):
@@ -370,6 +389,7 @@ def test_personal_telegram_requires_private_pair_and_does_not_merge_channels(mak
         h = peer()
         assert client.post("/v2/chat", headers=h, json=question()).status_code == 401
         attach(client, bound)
+        assert client.post("/v2/conversations", headers=h, json={"channel": "ios"}).status_code == 422
         response = client.post("/v2/chat", headers=h, json=question())
         assert response.status_code == 200, response.text
         cid = response.json()["conversationId"]

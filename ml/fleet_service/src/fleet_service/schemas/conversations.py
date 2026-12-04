@@ -10,7 +10,7 @@ from .emails import EmailContacts, EmailDraftView
 
 class CreateConversation(CamelModel):
     model_config = ConfigDict(extra="forbid")
-    channel: Literal["android", "telegram"] = "android"
+    channel: Literal["android", "ios", "telegram"] = "android"
 
 
 class ConversationView(CamelModel):

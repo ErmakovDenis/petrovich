@@ -120,7 +120,7 @@ class MemoryRepository:
         return row
 
     async def create_conversation(self, principal: Principal, channel: str) -> str:
-        if channel not in {"android", "telegram"}:
+        if channel not in {"android", "ios", "telegram"}:
             raise ValueError("Неизвестный канал")
         identifier, at = str(uuid4()), self._clock()
 

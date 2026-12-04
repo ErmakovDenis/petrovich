@@ -193,7 +193,7 @@ def test_opt_out_cancels_alias_candidates(memory):
 
 
 def test_http_note_candidate_sources_and_conversation_deletion(make_client):
-    from .test_store import scan, OVERHEAT_0630
+    from .test_store import scan, DRAIN_0630
     from fleet_service.store.db import investigation_notes as N
     with make_client(config(memory_extraction_enabled=True, memory_investigations_enabled=True),
                      llm=FakeLLM(text('Ответ')), background_loop=False) as client:
@@ -201,10 +201,10 @@ def test_http_note_candidate_sources_and_conversation_deletion(make_client):
         bound = enroll(client)
         h = headers(bound)
         assert client.patch('/v2/me/memory', headers=h, json={'autoExtractEnabled': True}).status_code == 200
-        content = f'{OVERHEAT_0630} veh-2 Возможна неисправность датчика'
+        content = f'{DRAIN_0630} veh-2 Возможна неисправность датчика'
         result = post(client, bound, question(content=content))
         assert result.status_code == 200, result.text
-        candidate = {'kind': 'investigation_note', 'vehicle_id': 'veh-2', 'anomaly_id': OVERHEAT_0630,
+        candidate = {'kind': 'investigation_note', 'vehicle_id': 'veh-2', 'anomaly_id': DRAIN_0630,
                      'status': 'hypothesis', 'note': 'Возможна неисправность датчика', 'evidence': content}
         worker = client.app.state.memory_worker
         worker.llm = FakeLLM(text(json.dumps({'candidates': [candidate]})))

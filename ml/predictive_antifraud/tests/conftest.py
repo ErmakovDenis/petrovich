@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta
 
 import pytest
@@ -31,6 +32,14 @@ def telemetry_payload(fuel: list[float | None], ignition: list[float], rpm: list
     }
 
 
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch):
+    """Локальные настройки сервиса не влияют на подставные клиенты тестов."""
+    for name in os.environ:
+        if name.startswith("PA_"):
+            monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def registry(tmp_path) -> ModelRegistry:
     return ModelRegistry(tmp_path)
@@ -39,7 +48,7 @@ def registry(tmp_path) -> ModelRegistry:
 @pytest.fixture
 def make_client(registry, tmp_path):
     def make(**settings) -> TestClient:
-        app = create_app(Settings(models_dir=tmp_path, **settings), registry)
+        app = create_app(Settings(_env_file=None, models_dir=tmp_path, **settings), registry)
         return TestClient(app)
 
     return make

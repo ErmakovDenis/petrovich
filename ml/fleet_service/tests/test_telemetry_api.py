@@ -29,10 +29,10 @@ def test_vehicles_of_user(make_client, fakes):
         assert client.get("/v1/vehicles", headers=AUTH).status_code == 200
         other = client.get("/v1/vehicles", headers=OTHER).json()
     assert r.status_code == 200
-    # Allowed=false не показывается; группа — из Groups; по имени.
+    # Allowed=false не показывается; группа — из Groups; по имени; госномер — из имени машины.
     assert r.json() == [
-        {"id": "veh-1", "name": "FAW №1", "group": "Колонна 1"},
-        {"id": "veh-2", "name": "Урал NEXT А001АА", "group": None},
+        {"id": "veh-1", "name": "FAW №1", "group": "Колонна 1", "plate": None},
+        {"id": "veh-2", "name": "Урал NEXT А001АА", "group": None, "plate": "А001АА"},
     ]
     assert [v["id"] for v in other] == ["veh-1"]
     # Список пользователя кэшируется по токену: второй запрос того же пользователя в AutoGRAPH не ходит.
@@ -50,7 +50,7 @@ def test_telemetry_contract_and_chunks(make_client, fakes):
         r = client.get("/v1/telemetry", headers=AUTH, params={"vehicleId": "veh-1", **period(24)})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["vehicle"] == {"id": "veh-1", "name": "FAW №1", "group": "Колонна 1"}
+    assert body["vehicle"] == {"id": "veh-1", "name": "FAW №1", "group": "Колонна 1", "plate": None}
     assert body["from"] == "2026-09-15T18:00:00" and body["to"] == "2026-09-16T18:00:00"
     fuel = body["tables"]["FUEL"]
     # 24 ч → интервалы 2 мин, 721 отметка; время без пояса, с секундами.
@@ -66,7 +66,8 @@ def test_telemetry_contract_and_chunks(make_client, fakes):
         ("20260915-1800", "20260916-0000"), ("20260916-0000", "20260916-0600"),
         ("20260916-0600", "20260916-1200"), ("20260916-1200", "20260916-1800"),
     ]
-    assert requests[0]["onlineParams"] == "TankMainFuelLevel,Power,DIgnition,Rotation,TemperatureCOOL,PressureOIL,Speed"
+    assert requests[0]["onlineParams"] == \
+        "TankMainFuelLevel,TankMainFuelDnVol,Power,DIgnition,Rotation,TemperatureCOOL,PressureOIL,Speed"
     assert requests[0]["tripSplitterIndex"] == "-1" and requests[0]["IDs"] == "veh-1"
 
 

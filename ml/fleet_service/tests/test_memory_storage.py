@@ -97,6 +97,23 @@ def test_restart_backup_migrations_and_legacy_data(memory, tmp_path):
         assert compare_metadata(MigrationContext.configure(conn), metadata) == []
 
 
+def test_ios_channel_migration_preserves_existing_history(memory):
+    repo, store, principal, *_, url = memory
+    android_id = run(repo.create_conversation(principal, "android"))
+    append(repo, principal, android_id)
+    downgrade(url, "0015")
+    upgrade(url)
+    ios_id = run(repo.create_conversation(principal, "ios"))
+    append(repo, principal, ios_id)
+    assert [m["content"] for m in run(repo.messages(principal, android_id))] == ["Вопрос", "Ответ"]
+    downgrade(url, "0015")
+    assert next(row for row in run(repo.conversations(principal)) if row["id"] == ios_id)["channel"] == "android"
+    assert [m["content"] for m in run(repo.messages(principal, ios_id))] == ["Вопрос", "Ответ"]
+    upgrade(url)
+    with store._engine.connect() as conn:
+        assert compare_metadata(MigrationContext.configure(conn), metadata) == []
+
+
 def test_users_schemas_and_providers_are_isolated(memory):
     repo, _, a, b, other_scope, other_provider, _ = memory
     cid = run(repo.create_conversation(a, "android"))

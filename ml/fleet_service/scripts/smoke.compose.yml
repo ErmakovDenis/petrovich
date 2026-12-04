@@ -50,7 +50,8 @@ services:
       FS_LLM_RESERVE_DEGRADED: "true"
       FS_BREAKER_FAILURES: "3"
       FS_BREAKER_WINDOW_SECONDS: "30"
-      FS_BREAKER_OPEN_SECONDS: "3"
+      # Запас на проверки через docker exec до истечения срока; smoke.sh ждёт 21 с перед пробой.
+      FS_BREAKER_OPEN_SECONDS: "20"
 
   llm_proxy:
     depends_on:
