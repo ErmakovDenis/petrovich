@@ -50,6 +50,10 @@ final class AppSettings: ObservableObject {
     @Published var mutedKinds: Set<String> {
         didSet { defaults.set(Array(mutedKinds), forKey: Keys.mutedKinds) }
     }
+    /// Общая сводка по всем схемам логина (дом/доклад/Telegram).
+    @Published var combineSchemas: Bool {
+        didSet { defaults.set(combineSchemas, forKey: Keys.combineSchemas) }
+    }
     @Published var apnsDeviceToken: String {
         didSet { defaults.set(apnsDeviceToken, forKey: Keys.apnsDeviceToken) }
     }
@@ -176,6 +180,7 @@ final class AppSettings: ObservableObject {
         static let appPushEnabled = "appPushEnabled"
         static let telegramLinked = "telegramLinked"
         static let mutedKinds = "mutedKinds"
+        static let combineSchemas = "combineSchemas"
         static let apnsDeviceToken = "apnsDeviceToken"
         static let deviceId = "deviceId"
         static let anomalyFallbackRules = "anomalyFallbackRules"
@@ -265,6 +270,7 @@ final class AppSettings: ObservableObject {
         appPushEnabled = defaults.object(forKey: Keys.appPushEnabled) as? Bool ?? true
         telegramLinked = defaults.bool(forKey: Keys.telegramLinked)
         mutedKinds = Set(defaults.stringArray(forKey: Keys.mutedKinds) ?? [])
+        combineSchemas = defaults.object(forKey: Keys.combineSchemas) as? Bool ?? false
         apnsDeviceToken = defaults.string(forKey: Keys.apnsDeviceToken) ?? ""
         if let existing = defaults.string(forKey: Keys.deviceId), !existing.isEmpty {
             deviceId = existing

@@ -154,6 +154,8 @@ class Settings(BaseSettings):
     fleet_activity_default_lookback_hours: int = Field(2, ge=1, le=24)
     # Сетка нормализации «сейчас» для ключа кэша activity (мин): клиенты с почти одинаковым now попадают в один ключ.
     fleet_activity_cache_grid_minutes: int = Field(5, ge=1, le=30)
+    # Последнее местоположение (GetOnlineInfo): короткий TTL — координаты меняются часто.
+    online_info_cache_ttl_seconds: float = Field(45, ge=0)
 
     # AutoGRAPH: проверка токена сессии пользователя.
     autograph_base_url: str = "https://web.tk-ekat.ru/ServiceJSON/"

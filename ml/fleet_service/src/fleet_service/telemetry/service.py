@@ -28,6 +28,7 @@ from .activity import (
     last_contact_at,
 )
 from .mapper import BuildResult, TripTablesBuilder
+from .online import FleetOnlineResponse, parse_online_payload
 from .parameters import Aggregation, select
 
 log = logging.getLogger(__name__)
@@ -82,6 +83,9 @@ class TelemetryService:
         self._fleet_activity: TtlCache[FleetActivityResponse] = TtlCache(
             s.fleet_activity_cache_ttl_seconds, max(50, s.auth_cache_max_entries // 10)
         )
+        self._online_info: TtlCache[FleetOnlineResponse] = TtlCache(
+            s.online_info_cache_ttl_seconds, max(50, s.auth_cache_max_entries // 10)
+        )
 
     def cache_sizes(self) -> dict[str, int]:
         """Записей в кэшах (для /v1/status)."""
@@ -90,6 +94,7 @@ class TelemetryService:
             "parameters": len(self._parameters),
             "telemetry": len(self._telemetry),
             "fleetActivity": len(self._fleet_activity),
+            "onlineInfo": len(self._online_info),
         }
 
     async def vehicles(self, session: str, schema_id: str) -> list[Vehicle]:
@@ -172,6 +177,43 @@ class TelemetryService:
             lookback_hours=lookback_hours,
             updated_at=now_local,
             vehicles=list(rows),
+        )
+
+    async def online_info(
+        self,
+        session: str,
+        schema_id: str,
+        utc_offset_minutes: int,
+        vehicle_ids: list[str] | None = None,
+    ) -> FleetOnlineResponse:
+        """Последнее местоположение выбранных (или всех доступных) машин — AutoGRAPH GetOnlineInfo."""
+        visible = await self.vehicles(session, schema_id)
+        if vehicle_ids is None:
+            ids = [v.id for v in visible]
+        else:
+            allowed = {v.id for v in visible}
+            ids = [vid for vid in dict.fromkeys(vehicle_ids) if vid in allowed]
+            missing = [vid for vid in dict.fromkeys(vehicle_ids) if vid not in allowed]
+            if missing and not ids:
+                raise VehicleNotFound()
+        key = (schema_id, utc_offset_minutes, tuple(ids))
+        cached = self._online_info.peek(key)
+        self._metrics.cache("onlineInfo", cached is not None)
+        return await _shared(
+            self._online_info,
+            key,
+            lambda: self._load_online_info(session, schema_id, utc_offset_minutes, ids),
+            self._settings.online_info_cache_ttl_seconds,
+        )
+
+    async def _load_online_info(
+        self, session: str, schema_id: str, utc_offset_minutes: int, ids: list[str],
+    ) -> FleetOnlineResponse:
+        raw = await self._client.get_online_info(session, schema_id, ids) if ids else {}
+        now_local = self.clock() + timedelta(minutes=utc_offset_minutes)
+        return FleetOnlineResponse(
+            updated_at=now_local,
+            vehicles=parse_online_payload(raw, ids, utc_offset_minutes),
         )
 
     async def telemetry(

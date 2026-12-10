@@ -64,37 +64,53 @@ actor StandClient {
         _ path: String,
         query: [String: String] = [:],
         as type: T.Type,
-        readTimeoutSeconds: TimeInterval? = nil
+        readTimeoutSeconds: TimeInterval? = nil,
+        schemaId: String? = nil
     ) async throws -> T {
-        let data = try await call(path: path, method: "GET", query: query, body: nil, readTimeoutSeconds: readTimeoutSeconds)
+        let data = try await call(
+            path: path, method: "GET", query: query, body: nil,
+            readTimeoutSeconds: readTimeoutSeconds, schemaId: schemaId
+        )
         return try StandJSON.decode(T.self, from: data)
     }
 
     func getData(
         _ path: String,
         query: [String: String] = [:],
-        readTimeoutSeconds: TimeInterval? = nil
+        readTimeoutSeconds: TimeInterval? = nil,
+        schemaId: String? = nil
     ) async throws -> Data {
-        try await call(path: path, method: "GET", query: query, body: nil, readTimeoutSeconds: readTimeoutSeconds)
+        try await call(
+            path: path, method: "GET", query: query, body: nil,
+            readTimeoutSeconds: readTimeoutSeconds, schemaId: schemaId
+        )
     }
 
     func postJSON<T: Decodable>(
         _ path: String,
         body: some Encodable,
         as type: T.Type,
-        readTimeoutSeconds: TimeInterval? = nil
+        readTimeoutSeconds: TimeInterval? = nil,
+        schemaId: String? = nil
     ) async throws -> T {
         let data = try StandJSON.encode(body)
-        let raw = try await call(path: path, method: "POST", query: [:], body: data, readTimeoutSeconds: readTimeoutSeconds)
+        let raw = try await call(
+            path: path, method: "POST", query: [:], body: data,
+            readTimeoutSeconds: readTimeoutSeconds, schemaId: schemaId
+        )
         return try StandJSON.decode(T.self, from: raw)
     }
 
     func postRaw(
         _ path: String,
         body: Data,
-        readTimeoutSeconds: TimeInterval? = nil
+        readTimeoutSeconds: TimeInterval? = nil,
+        schemaId: String? = nil
     ) async throws -> Data {
-        try await call(path: path, method: "POST", query: [:], body: body, readTimeoutSeconds: readTimeoutSeconds)
+        try await call(
+            path: path, method: "POST", query: [:], body: body,
+            readTimeoutSeconds: readTimeoutSeconds, schemaId: schemaId
+        )
     }
 
     /// POST с сегментами пути (id с `|` / `:` не ломаются).
@@ -102,19 +118,27 @@ actor StandClient {
         _ segments: [String],
         body: some Encodable,
         as type: T.Type,
-        readTimeoutSeconds: TimeInterval? = nil
+        readTimeoutSeconds: TimeInterval? = nil,
+        schemaId: String? = nil
     ) async throws -> T {
         let data = try StandJSON.encode(body)
-        let raw = try await call(segments: segments, method: "POST", query: [:], body: data, readTimeoutSeconds: readTimeoutSeconds)
+        let raw = try await call(
+            segments: segments, method: "POST", query: [:], body: data,
+            readTimeoutSeconds: readTimeoutSeconds, schemaId: schemaId
+        )
         return try StandJSON.decode(T.self, from: raw)
     }
 
     func postSegmentsRaw(
         _ segments: [String],
         body: Data = Data("{}".utf8),
-        readTimeoutSeconds: TimeInterval? = nil
+        readTimeoutSeconds: TimeInterval? = nil,
+        schemaId: String? = nil
     ) async throws -> Data {
-        try await call(segments: segments, method: "POST", query: [:], body: body, readTimeoutSeconds: readTimeoutSeconds)
+        try await call(
+            segments: segments, method: "POST", query: [:], body: body,
+            readTimeoutSeconds: readTimeoutSeconds, schemaId: schemaId
+        )
     }
 
     private func call(
@@ -122,10 +146,14 @@ actor StandClient {
         method: String,
         query: [String: String],
         body: Data?,
-        readTimeoutSeconds: TimeInterval?
+        readTimeoutSeconds: TimeInterval?,
+        schemaId: String? = nil
     ) async throws -> Data {
         let segments = path.split(separator: "/").map(String.init).filter { !$0.isEmpty }
-        return try await call(segments: segments, method: method, query: query, body: body, readTimeoutSeconds: readTimeoutSeconds)
+        return try await call(
+            segments: segments, method: method, query: query, body: body,
+            readTimeoutSeconds: readTimeoutSeconds, schemaId: schemaId
+        )
     }
 
     private func call(
@@ -133,10 +161,14 @@ actor StandClient {
         method: String,
         query: [String: String],
         body: Data?,
-        readTimeoutSeconds: TimeInterval?
+        readTimeoutSeconds: TimeInterval?,
+        schemaId: String? = nil
     ) async throws -> Data {
         var overloadRetries = 0
         var creds = credentials
+        if let schemaId {
+            creds.schemaId = schemaId
+        }
         while true {
             var (code, data, retryAfter) = try await send(
                 segments: segments, method: method, query: query, body: body, creds: creds,
@@ -146,8 +178,11 @@ actor StandClient {
                 let next = try await refreshSession()
                 credentials = next
                 creds = next
+                if let schemaId {
+                    creds.schemaId = schemaId
+                }
                 (code, data, retryAfter) = try await send(
-                    segments: segments, method: method, query: query, body: body, creds: next,
+                    segments: segments, method: method, query: query, body: body, creds: creds,
                     readTimeoutSeconds: readTimeoutSeconds
                 )
             }

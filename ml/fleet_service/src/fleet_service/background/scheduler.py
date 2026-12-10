@@ -114,10 +114,15 @@ class BackgroundScanner:
                 log.info("фоновая проверка: удалено доступов, не подтверждённых %d дн.: %d",
                          s.background_access_ttl_days, removed)
             await self._access.purge_claims(now_ms() - s.store_retention_days * day_ms)
-            by_schema: dict[str, list[Grant]] = {}
-            for g in await self._access.usable():
-                by_schema.setdefault(g.schema_id, []).append(g)
-            runs = list(await asyncio.gather(*(self._schema(k, v) for k, v in sorted(by_schema.items()))))
+            # Один ответ ленты API 1 курса на все схемы этого тика.
+            self._scans.begin_background_pass()
+            try:
+                by_schema: dict[str, list[Grant]] = {}
+                for g in await self._access.usable():
+                    by_schema.setdefault(g.schema_id, []).append(g)
+                runs = list(await asyncio.gather(*(self._schema(k, v) for k, v in sorted(by_schema.items()))))
+            finally:
+                self._scans.end_background_pass()
             await self._store.purge_if_due(self.clock())
             return runs
 
@@ -146,6 +151,13 @@ class BackgroundScanner:
             run.errors.append("нет действующего доступа к AutoGRAPH")
             log.warning("фоновая проверка: схема %s — нет действующего доступа (доступов %d)", schema_id, len(grants))
             return run
+        # Доступ жив, но машин в схеме нет (другая колонна / пустой EnumDevices) — отметить и выйти.
+        if not owners:
+            await self._store.mark_scan(schema_id)
+            run.marked = True
+            await self._access.mark(used, ok=True, schema_id=schema_id)
+            log.info("фоновая проверка: схема %s — машин нет", schema_id)
+            return run
 
         # Источник — лента API Антифрод одним запросом; при сбое — кэш API или правила по последнему
         # предпочтению пользователя (fallback_rules в ai_feed_state).
@@ -166,7 +178,7 @@ class BackgroundScanner:
             _, api_at, _ = await self._store.feed_state(schema_id)
             source = FeedSource.API_CACHE if api_at is not None else FeedSource.UNAVAILABLE
             await self._store.set_feed_state(schema_id, source, fallback_rules=False, keep_api_updated_at=True)
-            await self._access.mark(used, ok=True)
+            await self._access.mark(used, ok=True, schema_id=schema_id)
             log.info("фоновая проверка: схема %s — лента недоступна, %s (машин не перепроверяем правилами)",
                      schema_id, source.value)
             return run
@@ -185,9 +197,10 @@ class BackgroundScanner:
         if not owners or ok:
             await self._store.mark_scan(schema_id)
             run.marked = True
-            await self._access.mark(used, ok=True)
+            await self._access.mark(used, ok=True, schema_id=schema_id)
         else:
-            await self._access.mark(used, ok=False, error=f"AutoGRAPH не ответил ни по одной машине: {run.errors[0]}")
+            await self._access.mark(used, ok=False, error=f"AutoGRAPH не ответил ни по одной машине: {run.errors[0]}",
+                                    schema_id=schema_id)
         log.info("фоновая проверка: схема %s, пользователей %d, машин %d, с ошибкой %d, новых аномалий %d%s",
                  schema_id, len(used), run.vehicles, run.failed, run.new,
                  "" if run.marked else " — отметка проверки не сдвинута")
@@ -206,7 +219,7 @@ class BackgroundScanner:
                          f"{lived:.1f} ч" if lived is not None else "неизвестно сколько")
                 await self._access.drop_token(g.device_id, None if g.password else TOKEN_EXPIRED)
             except AutoGraphUnavailable as e:
-                await self._access.mark([g.device_id], ok=False, error=str(e))
+                await self._access.mark([g.device_id], ok=False, error=str(e), schema_id=g.schema_id)
                 return None
         if not g.password or not g.user_name:
             return None
@@ -219,7 +232,7 @@ class BackgroundScanner:
             await self._access.drop_password(g.device_id, PASSWORD_REJECTED)
             return None
         except (SessionInvalid, AutoGraphUnavailable) as e:
-            await self._access.mark([g.device_id], ok=False, error=str(e))
+            await self._access.mark([g.device_id], ok=False, error=str(e), schema_id=g.schema_id)
             return None
         log.info("фоновая проверка: устройство %s — стенд вошёл в AutoGRAPH по сохранённому паролю", _short(g.device_id))
         await self._access.set_token(g.device_id, token)

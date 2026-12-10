@@ -140,6 +140,12 @@ object ServiceLocator {
                     it.copy(anomalyFeedSource = source, anomalyApiUpdatedAt = apiAt ?: 0L)
                 }
             },
+            schemaNames = {
+                val s = settings.current()
+                if (s.userName.isBlank() || s.password.isEmpty()) emptyMap()
+                else runCatching { autoGraph.schemas(s.userName, s.password) }.getOrNull()
+                    ?.associate { it.id to it.name }.orEmpty()
+            },
         )
     }
 

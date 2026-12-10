@@ -81,6 +81,13 @@ fun ConnectionSettingsScreen(onBack: () -> Unit, onChanged: () -> Unit) {
         }
     }
 
+    // Подтянуть список схем при открытии, если уже есть логин/пароль — без повторного нажатия «Войти».
+    LaunchedEffect(initialized, user, password) {
+        if (!initialized || user.isBlank() || password.isEmpty() || schemas.isNotEmpty()) return@LaunchedEffect
+        runCatchingCancellable { ServiceLocator.autoGraph.schemas(user.trim(), password) }
+            .onSuccess { schemas = it }
+    }
+
     /** Сохраняет настройку; [reload] — если она меняет схему или учётную запись. */
     fun save(reload: Boolean = true, transform: (AppSettings) -> AppSettings) = scope.launch {
         repo.update(transform)
@@ -158,13 +165,19 @@ fun ConnectionSettingsScreen(onBack: () -> Unit, onChanged: () -> Unit) {
             }
 
             if (s.schemaName.isNotBlank() || schemas.isNotEmpty()) {
-                SectionLabel("Схема")
+                SectionLabel("Схема / автопарк")
                 SettingsCard {
+                    Text(
+                        "Активная схема AutoGRAPH. Другие схемы того же логина можно выбрать здесь — лента и парк переключатся.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                    )
                     if (s.schemaName.isNotBlank()) {
                         Text(
                             "Текущая: ${s.schemaName}",
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(vertical = 12.dp),
+                            modifier = Modifier.padding(vertical = 8.dp),
                         )
                     }
                     schemas.forEachIndexed { i, schema ->

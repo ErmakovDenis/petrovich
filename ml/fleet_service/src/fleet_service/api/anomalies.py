@@ -10,6 +10,8 @@ from ..schemas.anomalies import CheckRequest, CheckResponse
 from ..schemas.contract import Severity
 from ..schemas.store import (
     AnomalyList,
+    ArchiveRequest,
+    ArchiveResponse,
     ImportRequest,
     ImportResponse,
     ResolveRequest,
@@ -144,6 +146,38 @@ async def import_decisions(request: ImportRequest, user: User, name: UserName, s
         return await scans.import_decisions(user.session, user.schema_id, name, request)
     except ImportTooLarge as e:
         raise HTTPException(UNPROCESSABLE, str(e)) from None
+
+
+@router.post("/archive", response_model=ArchiveResponse, response_model_by_alias=True)
+async def archive(
+    request: ArchiveRequest,
+    user: User,
+    name: UserName,
+    store: Store,
+    telemetry: Telemetry,
+) -> ArchiveResponse:
+    """Закрыть все открытые события пользователя, начавшиеся раньше [before] — уходят во вкладку «Закрыты».
+
+    По умолчанию resolution=CONFIRMED («Закрыто»). Уже разобранные не трогаем. За один вызов — не больше limit.
+    """
+    if request.before.tzinfo is not None:
+        raise HTTPException(UNPROCESSABLE, "Время передаётся без часового пояса — как местное время пользователя")
+    visible = [v.id for v in await telemetry.vehicles(user.session, user.schema_id)]
+    if request.vehicle_ids is not None:
+        allowed = set(visible)
+        scoped = [vid for vid in dict.fromkeys(request.vehicle_ids) if vid in allowed]
+    else:
+        scoped = visible
+    closed = await store.archive_open(
+        user.schema_id,
+        before_utc=to_utc(request.before, request.utc_offset_minutes),
+        vehicle_ids=scoped,
+        resolution=request.resolution,
+        reason=request.reason,
+        user_name=name,
+        limit=request.limit,
+    )
+    return ArchiveResponse(closed=closed)
 
 
 @router.post("/{anomaly_id:path}/resolve", response_model=StoredAnomaly, response_model_by_alias=True)

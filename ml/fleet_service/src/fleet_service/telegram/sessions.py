@@ -20,6 +20,10 @@ NO_ACCESS = ("Нет действующего доступа к AutoGRAPH. От�
              "(нужна «Фоновая проверка на стенде»; чтобы бот работал без телефона — «Разрешить стенду входить "
              "самостоятельно»).")
 
+# AutoGRAPH не отвечает (сеть, 5xx, breaker) — доступ у пользователя может быть, но данные сейчас не получить.
+AG_UNAVAILABLE = ("Нет связи с AutoGRAPH — телеметрию и события сейчас не проверить. "
+                  "Бот напишет снова, если проблема останется.")
+
 
 class NoAccess(Exception):
     def __init__(self, detail: str = NO_ACCESS):
@@ -33,8 +37,15 @@ class TelegramSessions:
         self._client = client
 
     async def session(self, link: Link) -> str:
-        """Рабочий токен пользователя чата. NoAccess — доступа нет; AutoGraphUnavailable — AutoGRAPH не ответил."""
-        for g in await self._access.of_user(link.schema_id, link.user_key):
+        """Рабочий токен пользователя чата. NoAccess — доступа нет; AutoGraphUnavailable — AutoGRAPH не ответил.
+
+        Сначала доступы активной схемы чата; если их нет (схему только переключили) — любой доступ того же
+        пользователя: токен/пароль AutoGRAPH общие на логин, verify проверяет право на текущую схему.
+        """
+        grants = await self._access.of_user(link.schema_id, link.user_key)
+        if not grants:
+            grants = await self._access.of_user_any(link.user_key)
+        for g in grants:
             if g.token:
                 try:
                     await self._checker.verify(g.token, link.schema_id)
@@ -59,4 +70,4 @@ class TelegramSessions:
         raise NoAccess()
 
 
-__all__ = ["AutoGraphUnavailable", "NO_ACCESS", "NoAccess", "TelegramSessions"]
+__all__ = ["AG_UNAVAILABLE", "AutoGraphUnavailable", "NO_ACCESS", "NoAccess", "TelegramSessions"]

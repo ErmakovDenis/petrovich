@@ -10,7 +10,8 @@
   события на машине чаще раза в repeat_hours пропускается, а в следующей карточке о нём — «повторялось ещё N раз».
   Пропущенное по подписке потом не досылается (как уведомления приложения);
 - не больше FS_TELEGRAM_NOTIFY_MAX_PER_CHAT карточек за выдачу, остальные — одной строкой «ещё N».
-Нет доступа к AutoGRAPH — чат получает предупреждение не чаще раза в FS_TELEGRAM_ACCESS_WARNING_HOURS.
+Нет доступа к AutoGRAPH или AutoGRAPH не отвечает — чат получает предупреждение не чаще раза в
+FS_TELEGRAM_ACCESS_WARNING_HOURS (один throttle на оба случая).
 Утренний доклад и недельная сводка уходят с той же выдачей, когда пришло их время (telegram/reports.py).
 """
 
@@ -19,6 +20,7 @@ import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+from ..autograph.client import AutoGraphClient
 from ..autograph.errors import AutoGraphUnavailable, SessionInvalid
 from ..config import Settings
 from ..rules.baseline import java_time
@@ -29,7 +31,7 @@ from ..store.repository import AnomalyFilter, AnomalyRepository, Record, to_loca
 from ..telemetry.service import TelemetryService
 from .links import Link, TelegramLinks, Topic, now_ms
 from .reports import TelegramReports
-from .sessions import NoAccess, TelegramSessions
+from .sessions import AG_UNAVAILABLE, NoAccess, TelegramSessions
 
 log = logging.getLogger(__name__)
 
@@ -59,14 +61,16 @@ def _events(n: int) -> str:
 class TelegramNotifier:
     def __init__(self, settings: Settings, links: TelegramLinks, sessions: TelegramSessions,
                  telemetry: TelemetryService, store: AnomalyRepository, reports: TelegramReports,
-                 clock: Callable[[], int] = now_ms):
-        """[clock] — текущее время, epoch millis (в тестах — подставное)."""
+                 client: AutoGraphClient | None = None, clock: Callable[[], int] = now_ms):
+        """[clock] — текущее время, epoch millis (в тестах — подставное).
+        [client] — EnumSchemas для общего показа по всем схемам логина."""
         self._settings = settings
         self._links = links
         self._sessions = sessions
         self._telemetry = telemetry
         self._store = store
         self._reports = reports
+        self._client = client
         self.clock = clock
         self._lock = asyncio.Lock()
         # Сообщения из запросов приложения (подключение по коду, отключение) — до следующей выдачи. Теряются при
@@ -103,31 +107,70 @@ class TelegramNotifier:
                 if isinstance(vehicles, NoAccess):
                     await self._warn(link, str(vehicles), now, out)
                     continue
+                if isinstance(vehicles, AutoGraphUnavailable):
+                    # Доступ есть, но AutoGRAPH молчит — пишем в чат с тем же throttle, что и при потере доступа.
+                    log.warning("telegram: чат %s — AutoGRAPH недоступен: %s", _short(link.chat_id), vehicles)
+                    await self._warn(link, AG_UNAVAILABLE, now, out)
+                    continue
                 if isinstance(vehicles, Exception):
-                    # AutoGRAPH не ответил: события подождут следующей выдачи, пользователя не тревожим.
+                    # SessionInvalid и прочее: ждём следующую выдачу (токен обновится или уйдёт в NoAccess).
                     log.warning("telegram: чат %s — машины не получены: %s", _short(link.chat_id), vehicles)
                     continue
                 if link.access_warned_at is not None:
                     await self._links.set_access_warned(link.chat_id, None)
-                await self._chat(link, vehicles, now, out)
-                await self._report(link, vehicles, now, out)
+                targets = await self._targets(link, vehicles)
+                for sid, sname, vehs in targets:
+                    await self._chat(link, vehs, now, out, schema_id=sid, schema_name=sname)
+                await self._report(link, targets, now, out)
             if out.notices or out.messages or out.linked or out.daily or out.weekly:
                 log.info("telegram: к отправке карточек %d, сообщений %d, докладов %d, сводок %d", len(out.notices),
                          len(out.messages), len(out.daily), len(out.weekly))
             return out
 
-    async def _report(self, link: Link, vehicles: list[Vehicle], now: int, out: Outbox) -> None:
-        """Доклад и сводка, если пришло их время; день отмечается, даже если пустой доклад не нужен."""
+    async def _targets(self, link: Link, vehicles: list[Vehicle]) -> list[tuple[str, str, list[Vehicle]]]:
+        """Схемы для уведомлений/докладов: одна активная или все EnumSchemas при combineSchemas."""
+        if not link.subscription.combine_schemas or self._client is None:
+            return [(link.schema_id, link.schema_name, vehicles)]
+        try:
+            session = await self._sessions.session(link)
+            schemas = await self._client.schemas(session)
+        except (NoAccess, AutoGraphUnavailable, SessionInvalid):
+            return [(link.schema_id, link.schema_name, vehicles)]
+        if not schemas:
+            return [(link.schema_id, link.schema_name, vehicles)]
+        out: list[tuple[str, str, list[Vehicle]]] = []
+        for s in schemas:
+            sid, sname = s["id"], s["name"]
+            if sid == link.schema_id:
+                out.append((sid, sname, vehicles))
+                continue
+            try:
+                out.append((sid, sname, await self._telemetry.vehicles(session, sid)))
+            except (AutoGraphUnavailable, SessionInvalid):
+                out.append((sid, sname, []))
+        return out
+
+    async def _report(self, link: Link, targets: list[tuple[str, str, list[Vehicle]]], now: int, out: Outbox) -> None:
+        """Доклад и сводка, если пришло их время; при общем показе — по одной пачке на схему.
+        День отмечается, даже если пустой доклад не нужен."""
         now_utc = _utc(now)
         daily, weekly = self._reports.due(link, now_utc)
         today = self._reports.local_date(link, now_utc)
+        show_schema = link.subscription.combine_schemas
         if daily:
-            report = await self._reports.daily(link, vehicles, now_utc)
-            if report.total or link.subscription.reports.when_empty:
-                out.daily.append(report)
+            for sid, sname, vehs in targets:
+                report = await self._reports.daily(link, vehs, now_utc, schema_id=sid, schema_name=sname)
+                if not show_schema:
+                    report = report.model_copy(update={"schema_name": None})
+                if report.total or link.subscription.reports.when_empty:
+                    out.daily.append(report)
             await self._links.set_report_sent(link.chat_id, weekly=False, on=today)
         if weekly:
-            out.weekly.append(await self._reports.weekly(link, vehicles, now_utc))
+            for sid, sname, vehs in targets:
+                week = await self._reports.weekly(link, vehs, now_utc, schema_id=sid, schema_name=sname)
+                if not show_schema:
+                    week = week.model_copy(update={"schema_name": None})
+                out.weekly.append(week)
             await self._links.set_report_sent(link.chat_id, weekly=True, on=today)
 
     async def _warn(self, link: Link, text: str, now: int, out: Outbox) -> None:
@@ -136,20 +179,24 @@ class TelegramNotifier:
             out.messages.append(ChatMessage(chat_id=link.chat_id, text=text))
             await self._links.set_access_warned(link.chat_id, now)
 
-    async def _chat(self, link: Link, vehicles: list[Vehicle], now: int, out: Outbox) -> None:
+    async def _chat(self, link: Link, vehicles: list[Vehicle], now: int, out: Outbox,
+                    *, schema_id: str | None = None, schema_name: str | None = None) -> None:
         s = self._settings
         sub = link.subscription
-        ids = [v.id for v in vehicles if sub.vehicle_ids is None or v.id in sub.vehicle_ids]
+        sid = schema_id or link.schema_id
+        sname = schema_name or link.schema_name
+        # Фильтр машин — только для активной схемы чата.
+        chosen = sub.vehicle_ids if sid == link.schema_id else None
+        ids = [v.id for v in vehicles if chosen is None or v.id in chosen]
         if not ids:
             return
         since = max(link.linked_at, now - s.telegram_notify_max_age_hours * HOUR_MS)
-        # Та же выдача, что у приложения: только текущий источник ленты (api / кэш / правила).
-        feed_source, _, _ = await self._store.feed_state(link.schema_id)
+        feed_source, _, _ = await self._store.feed_state(sid)
         empty, id_prefix, exclude_id_prefix = feed_list_filters(feed_source)
         if empty:
             return
         _, records = await self._store.query(
-            link.schema_id,
+            sid,
             AnomalyFilter(
                 vehicle_ids=ids, status="open", detected_from_ms=since,
                 id_prefix=id_prefix, exclude_id_prefix=exclude_id_prefix,
@@ -171,7 +218,7 @@ class TelegramNotifier:
         severities = {v.value for v in sub.severities()}
         from ..schemas.telegram import expand_muted_kinds
         muted = set(expand_muted_kinds(sub.muted_kinds))
-        last, skipped = await self._repeats(link, ids, now)
+        last, skipped = await self._repeats(link, ids, now, schema_id=sid)
         window = (sub.repeat_hours or 0) * HOUR_MS
 
         send: list[tuple[Record, int]] = []
@@ -201,12 +248,13 @@ class TelegramNotifier:
                 chat_id=link.chat_id, anomaly=r.to_api(link.utc_offset_minutes),
                 previous=[java_time(to_local(t, link.utc_offset_minutes)) for t in earlier],
                 utc_offset_minutes=link.utc_offset_minutes, repeats=repeats, card=sub.card,
+                schema_name=sname if sub.combine_schemas else None,
             ))
         if rest:
             out.messages.append(ChatMessage(chat_id=link.chat_id, text=more_text(len(rest))))
 
-
-    async def _repeats(self, link: Link, vehicle_ids: list[str], now: int) -> tuple[dict[Topic, int], dict[Topic, int]]:
+    async def _repeats(self, link: Link, vehicle_ids: list[str], now: int, *, schema_id: str | None = None) \
+            -> tuple[dict[Topic, int], dict[Topic, int]]:
         """Антиспам повторов: когда о событии на машине последний раз сообщили в чат и сколько его повторов пропущено
         с тех пор. Антиспам выключен — пусто."""
         hours = link.subscription.repeat_hours
@@ -216,7 +264,8 @@ class TelegramNotifier:
         skipped: dict[Topic, int] = {}
         # Счёт повторов — не дальше двух суток назад, даже если окно меньше.
         since = now - max(hours, 48) * HOUR_MS
-        for topic, at, delivered, repeat in await self._links.history(link.chat_id, link.schema_id, vehicle_ids, since):
+        sid = schema_id or link.schema_id
+        for topic, at, delivered, repeat in await self._links.history(link.chat_id, sid, vehicle_ids, since):
             if delivered:
                 last[topic] = at
                 skipped[topic] = 0

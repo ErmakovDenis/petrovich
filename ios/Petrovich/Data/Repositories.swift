@@ -107,15 +107,49 @@ final class FleetRepository: ObservableObject {
         _ = await importLocalAnomalyHistory(reloadAfter: false)
         do {
             try await ensureSession()
+            let query = [
+                "utcOffsetMinutes": "\(AppConfig.utcOffsetMinutes)",
+                "limit": "\(limit)",
+            ]
             let resp: AnomalyListResponse = try await stand.get(
                 "v1/anomalies",
-                query: [
-                    "utcOffsetMinutes": "\(AppConfig.utcOffsetMinutes)",
-                    "limit": "\(limit)",
-                ],
+                query: query,
                 as: AnomalyListResponse.self
             )
-            let incoming = resp.items.map(mergeOutcome)
+            var incoming = resp.items.map(mergeOutcome)
+            // Общая сводка: ленты остальных схем с префиксом имени схемы (как Android AnomalySync).
+            if settings.combineSchemas {
+                let names = await schemaNamesForCombine()
+                var merged: [String: Anomaly] = [:]
+                for a in incoming { merged[a.id] = a }
+                for (sid, sname) in names where sid != settings.schemaId {
+                    guard let extra: AnomalyListResponse = try? await stand.get(
+                        "v1/anomalies",
+                        query: query,
+                        as: AnomalyListResponse.self,
+                        schemaId: sid
+                    ) else { continue }
+                    for raw in extra.items {
+                        var a = mergeOutcome(raw)
+                        if merged[a.id] == nil {
+                            a.vehicleName = "\(sname) · \(a.vehicleName)"
+                            merged[a.id] = a
+                        }
+                    }
+                }
+                if names.count > 1 {
+                    let active = names[settings.schemaId]
+                        ?? (settings.schemaName.isEmpty ? nil : settings.schemaName)
+                    if let active, !active.isEmpty {
+                        for (id, a) in merged where !a.vehicleName.contains(" · ") {
+                            var labeled = a
+                            labeled.vehicleName = "\(active) · \(a.vehicleName)"
+                            merged[id] = labeled
+                        }
+                    }
+                }
+                incoming = merged.values.sorted { AnomalyOrder.compare($0, $1) }
+            }
             let incomingIds = Set(incoming.map(\.id))
             // Локальные (!isStandId) сохраняем, пока не перенесены импортом — как Android AnomalySync.
             let localKeep = anomalies.filter { !$0.isStandId && !incomingIds.contains($0.id) }
@@ -138,6 +172,17 @@ final class FleetRepository: ObservableObject {
                 anomalies = AnomalyDiskStore.load()
             }
             refreshFleetActivity()
+        }
+    }
+
+    /// Имена схем логина для общей сводки: id → name.
+    private func schemaNamesForCombine() async -> [String: String] {
+        guard !settings.sessionToken.isEmpty else { return [:] }
+        do {
+            let list = try await autoGraph.schemas(sessionToken: settings.sessionToken)
+            return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.name.isEmpty ? $0.id : $0.name) })
+        } catch {
+            return [:]
         }
     }
 
@@ -1217,6 +1262,15 @@ final class FleetRepository: ObservableObject {
             }
         } catch {
             // Тихо: локальный фильтр уже сохранён.
+        }
+    }
+
+    func syncCombineSchemas(enabled: Bool) async {
+        guard let chats = try? await telegramChats().chats else { return }
+        for chat in chats where chat.subscription.combineSchemas != enabled {
+            var sub = chat.subscription
+            sub.combineSchemas = enabled
+            _ = try? await telegramSetSubscription(chatId: chat.chatId, subscription: sub)
         }
     }
 

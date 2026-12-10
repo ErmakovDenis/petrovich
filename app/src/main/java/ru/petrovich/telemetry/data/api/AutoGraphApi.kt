@@ -53,4 +53,15 @@ interface AutoGraphApi {
         @Query("onlineParams") onlineParams: String,
         @Query("tripSplitterIndex") tripSplitterIndex: Int = -1,
     ): ResponseBody
+
+    /**
+     * Последнее местоположение ТС. В приложении ходим через стенд (`GET /v1/fleet/online`);
+     * метод оставлен для прямого доступа и документации контракта.
+     */
+    @GET("GetOnlineInfo")
+    suspend fun getOnlineInfo(
+        @Query("session") session: String,
+        @Query("schemaID") schemaId: String,
+        @Query("IDs") ids: String,
+    ): ResponseBody
 }

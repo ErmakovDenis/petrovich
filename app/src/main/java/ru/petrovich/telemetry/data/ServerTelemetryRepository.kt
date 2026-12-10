@@ -39,4 +39,13 @@ class ServerTelemetryRepository(
         val text = stand.get("v1/fleet/activity", query, readTimeoutSeconds = StandRequests.LONG_TIMEOUT_SECONDS)
         return StandRequests.decode(FleetActivityResponse.serializer(), text)
     }
+
+    override suspend fun onlineInfo(vehicleIds: List<String>?): FleetOnlineResponse {
+        val query = buildMap {
+            put("utcOffsetMinutes", utcOffsetMinutes().toString())
+            if (!vehicleIds.isNullOrEmpty()) put("vehicleIds", vehicleIds.joinToString(","))
+        }
+        val text = stand.get("v1/fleet/online", query)
+        return StandRequests.decode(FleetOnlineResponse.serializer(), text)
+    }
 }

@@ -93,16 +93,20 @@ class StandClient(
      * GET `<стенд>/<path>?<query>`; тело ответа 200. [readTimeoutSeconds] — для долгих запросов (телеметрия за 7 дней —
      * 28 последовательных запросов стенда к AutoGRAPH, стенд молчит до готовности ответа).
      */
-    suspend fun get(path: String, query: Map<String, String> = emptyMap(), readTimeoutSeconds: Long? = null): String =
-        call(url(path, query), null, readTimeoutSeconds)
+    suspend fun get(
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        readTimeoutSeconds: Long? = null,
+        schemaId: String? = null,
+    ): String = call(url(path, query), null, readTimeoutSeconds, schemaId)
 
     /** POST JSON на `<стенд>/<path>`; тело ответа 200. */
-    suspend fun post(path: String, json: String, readTimeoutSeconds: Long? = null): String =
-        call(url(path, emptyMap()), json, readTimeoutSeconds)
+    suspend fun post(path: String, json: String, readTimeoutSeconds: Long? = null, schemaId: String? = null): String =
+        call(url(path, emptyMap()), json, readTimeoutSeconds, schemaId)
 
     /** POST JSON на путь из отдельных сегментов: сегмент кодируется целиком (id аномалии с «|» и «:»). */
-    suspend fun post(segments: List<String>, json: String, readTimeoutSeconds: Long? = null): String =
-        call(url(segments, emptyMap()), json, readTimeoutSeconds)
+    suspend fun post(segments: List<String>, json: String, readTimeoutSeconds: Long? = null, schemaId: String? = null): String =
+        call(url(segments, emptyMap()), json, readTimeoutSeconds, schemaId)
 
     private suspend fun url(path: String, query: Map<String, String>): HttpUrl = url(path.trim('/').split('/'), query)
 
@@ -115,15 +119,16 @@ class StandClient(
             .build()
     }
 
-    private suspend fun call(url: HttpUrl, json: String?, readTimeoutSeconds: Long?): String {
+    private suspend fun call(url: HttpUrl, json: String?, readTimeoutSeconds: Long?, schemaId: String? = null): String {
         val http = readTimeoutSeconds?.let { client.newBuilder().readTimeout(it, TimeUnit.SECONDS).build() } ?: client
         var auth = session(null)
+        if (schemaId != null) auth = auth.copy(schemaId = schemaId)
         var overloadRetries = 0
         while (true) {
             val resp = send(http, url, auth, json)
             when {
                 resp.code == 401 -> {
-                    auth = session(auth.token)
+                    auth = session(auth.token).let { if (schemaId != null) it.copy(schemaId = schemaId) else it }
                     return finish(send(http, url, auth, json))
                 }
                 // Повторяем только чтение при явном Retry-After: POST может уже выполнить действие.

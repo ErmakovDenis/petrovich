@@ -2,6 +2,7 @@ package ru.petrovich.telemetry.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Shapes
@@ -39,12 +40,16 @@ class PetrovichColors(
     val accentSoft: Color,
     val high: Color,
     val highSoft: Color,
+    /** Текст/иконки на заливке [high] (в тёмной теме high яркий — нужен тёмный «on»). */
+    val onHigh: Color,
     val med: Color,
     val medSoft: Color,
+    val onMed: Color,
     val low: Color,
     val lowSoft: Color,
     val ok: Color,
     val okSoft: Color,
+    val onOk: Color,
     val dark: Boolean,
 )
 
@@ -52,10 +57,10 @@ private val LightColors = PetrovichColors(
     bg = Color(0xFFF4F5F7), surface = Color(0xFFFFFFFF), surface2 = Color(0xFFEBEEF1), line = Color(0xFFE0E4E8),
     ink = Color(0xFF1B1F24), muted = Color(0xFF5B616B), faint = Color(0xFF8A9099),
     accent = Color(0xFF1D3F66), onAccent = Color(0xFFFFFFFF), accentSoft = Color(0xFFE3EAF3),
-    high = Color(0xFFB42318), highSoft = Color(0xFFFDECEA),
-    med = Color(0xFF8A4B00), medSoft = Color(0xFFFFF4D6),
+    high = Color(0xFFB42318), highSoft = Color(0xFFFDECEA), onHigh = Color(0xFFFFFFFF),
+    med = Color(0xFF8A4B00), medSoft = Color(0xFFFFF4D6), onMed = Color(0xFFFFFFFF),
     low = Color(0xFF3E5F85), lowSoft = Color(0xFFE3EAF3),
-    ok = Color(0xFF067647), okSoft = Color(0xFFE6F4EC),
+    ok = Color(0xFF067647), okSoft = Color(0xFFE6F4EC), onOk = Color(0xFFFFFFFF),
     dark = false,
 )
 
@@ -63,10 +68,10 @@ private val DarkColors = PetrovichColors(
     bg = Color(0xFF161A1E), surface = Color(0xFF1F252B), surface2 = Color(0xFF272E35), line = Color(0xFF363E46),
     ink = Color(0xFFEDEEF0), muted = Color(0xFF9BA3AD), faint = Color(0xFF6C7580),
     accent = Color(0xFF6E9BD6), onAccent = Color(0xFF0B1520), accentSoft = Color(0xFF223246),
-    high = Color(0xFFFF8A75), highSoft = Color(0xFF3A1D18),
-    med = Color(0xFFF0B429), medSoft = Color(0xFF3A2C10),
+    high = Color(0xFFFF8A75), highSoft = Color(0xFF3A1D18), onHigh = Color(0xFF2A0C08),
+    med = Color(0xFFF0B429), medSoft = Color(0xFF3A2C10), onMed = Color(0xFF1B1400),
     low = Color(0xFF8FB0D2), lowSoft = Color(0xFF1D2A38),
-    ok = Color(0xFF4CC38A), okSoft = Color(0xFF14301F),
+    ok = Color(0xFF4CC38A), okSoft = Color(0xFF14301F), onOk = Color(0xFF04140A),
     dark = true,
 )
 
@@ -98,9 +103,10 @@ private fun display(size: Int, weight: FontWeight, line: Int) =
     TextStyle(fontFamily = DisplayFamily, fontWeight = weight, fontSize = size.sp, lineHeight = line.sp)
 
 private val AppTypography = Typography(
-    displaySmall = display(28, FontWeight.Black, 32),
-    headlineMedium = display(24, FontWeight.Black, 29),
-    headlineSmall = display(20, FontWeight.Black, 25),
+    // ExtraBold (800) — верхний вес в Manrope variable; Black (900) на части устройств даёт «пустой» глиф.
+    displaySmall = display(28, FontWeight.ExtraBold, 32),
+    headlineMedium = display(24, FontWeight.ExtraBold, 29),
+    headlineSmall = display(20, FontWeight.ExtraBold, 25),
     titleLarge = display(19, FontWeight.ExtraBold, 24),
     titleMedium = display(16, FontWeight.ExtraBold, 21),
     titleSmall = display(15, FontWeight.Bold, 19),
@@ -144,7 +150,11 @@ fun TelemetryTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable (
             outline = c.faint, outlineVariant = c.line, error = c.high, errorContainer = c.highSoft, onErrorContainer = c.high,
         )
     }
-    CompositionLocalProvider(LocalPetrovichColors provides c) {
+    CompositionLocalProvider(
+        LocalPetrovichColors provides c,
+        // Column/Box с background() не ставят contentColor — без этого заголовки в dark остаются чёрными.
+        LocalContentColor provides c.ink,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = AppTypography, shapes = AppShapes) {
             // Text без явного стиля берёт Onest, а не системный шрифт.
             ProvideTextStyle(AppTypography.bodyMedium.copy(color = c.ink), content)

@@ -61,7 +61,22 @@ class ScanService:
         self._ai = ai
         # Лента «Petrovich AI» не отвечала: до этого момента (monotonic) к ней не обращаемся.
         self._ai_unavailable_until = 0.0
+        # Кэш сырой ленты только пока идёт фоновый проход (флаг _ai_pass_active).
+        self._ai_pass_active = False
+        self._ai_pass_raw: dict[tuple, list | None] = {}
+        self._ai_inflight: dict[tuple, asyncio.Future] = {}
+        self._ai_inflight_lock = asyncio.Lock()
         self.bucket = timedelta(minutes=settings.scan_bucket_minutes)
+
+    def begin_background_pass(self) -> None:
+        """Старт тика фона: N схем делят один HTTP к ленте API 1 курса."""
+        self._ai_pass_raw.clear()
+        self._ai_pass_active = True
+
+    def end_background_pass(self) -> None:
+        """Конец тика фона — кэш ленты сбрасывается, ручные scan снова ходят в API напрямую."""
+        self._ai_pass_active = False
+        self._ai_pass_raw.clear()
 
     @property
     def ai_configured(self) -> bool:
@@ -217,22 +232,59 @@ class ScanService:
                 raise o
         return list(outcomes)  # type: ignore[arg-type]
 
+    async def _ai_raw_events(self, date_from, date_to) -> list | None:
+        """Сырая лента за даты: в рамках фонового прохода — один HTTP; ручной scan — без кэша прохода."""
+        if self._ai is None or not self._ai.enabled or time.monotonic() < self._ai_unavailable_until:
+            return None
+        key = (date_from, date_to)
+        if self._ai_pass_active and key in self._ai_pass_raw:
+            return self._ai_pass_raw[key]
+        async with self._ai_inflight_lock:
+            if self._ai_pass_active and key in self._ai_pass_raw:
+                return self._ai_pass_raw[key]
+            existing = self._ai_inflight.get(key)
+            if existing is not None:
+                waiter: asyncio.Future = existing
+                owned = False
+            else:
+                waiter = asyncio.get_running_loop().create_future()
+                self._ai_inflight[key] = waiter
+                owned = True
+        if owned:
+            try:
+                events = await self._ai.events(date_from, date_to)
+                if events is None:
+                    self._ai_unavailable_until = (
+                        time.monotonic() + self._settings.petrovich_ai_retry_pause_seconds
+                    )
+                    log.warning(
+                        "проверка: лента «Petrovich AI» недоступна — кэш API или общие правила по настройке"
+                    )
+                if self._ai_pass_active:
+                    self._ai_pass_raw[key] = events
+                waiter.set_result(events)
+            except Exception as e:  # noqa: BLE001 — разблокируем ждущих схем
+                waiter.set_exception(e)
+                raise
+            finally:
+                async with self._ai_inflight_lock:
+                    self._ai_inflight.pop(key, None)
+        return await waiter
+
     async def ai_events(
         self, from_c: datetime, to_c: datetime, utc_offset_minutes: int, vehicles: list[Vehicle],
     ) -> dict[str, list[tuple[Anomaly, datetime, datetime]]] | None:
         """События ленты «Petrovich AI» за окно, по id машин схемы; None — лента недоступна (вызывающий
         выбирает кэш API или правила по fallback_rules). События с началом вне окна и машины, не найденные
-        в схеме, пропускаются."""
-        if self._ai is None or not self._ai.enabled or time.monotonic() < self._ai_unavailable_until:
-            return None
-        events = await self._ai.events(from_c.date(), to_c.date())
+        в схеме, пропускаются. HTTP к API 1 курса — один на даты (кэш), фильтр машин — per-schema."""
+        events = await self._ai_raw_events(from_c.date(), to_c.date())
         if events is None:
-            self._ai_unavailable_until = time.monotonic() + self._settings.petrovich_ai_retry_pause_seconds
-            log.warning("проверка: лента «Petrovich AI» недоступна — кэш API или общие правила по настройке")
             return None
         by_vehicle: dict[str, list[tuple[Anomaly, datetime, datetime]]] = {}
         for raw in events:
-            vehicle = match_vehicle(str(raw.get("vehicle") or ""), vehicles)
+            vehicle = match_vehicle(
+                str(raw.get("vehicle") or ""), vehicles, plate=raw.get("plate") if isinstance(raw.get("plate"), str) else None,
+            )
             if vehicle is None:
                 log.info("проверка: событие ленты %s (%s) не сопоставлено с машиной схемы — пропущено",
                          raw.get("id"), raw.get("vehicle"))

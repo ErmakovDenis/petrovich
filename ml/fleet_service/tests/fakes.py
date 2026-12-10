@@ -24,6 +24,8 @@ AutoGRAPH `/autograph/ServiceJSON/`:
   `foreign-token` (другая схема): veh-2 — та же машина в чужой схеме.
 - `EnumParameters`, `GetTripTables` — детерминированные данные (точка в минуту): у veh-1 топливо 250 л, у veh-2 —
   180 л и слив 42,5 л с 30-й по 39-ю минуту каждого часа; обороты всегда 0, давление масла не приходит вовсе.
+- `GetOnlineInfo` — последнее местоположение: veh-1 едет (координаты + адрес), veh-2 стоит без адреса,
+  неизвестный id → Value null. Формат ответа — массив Key/Value, как в примерах AutoGRAPH.
 
 SMTP — `FakeSmtp`: принимает письма в память (`messages`), AUTH PLAIN/LOGIN с паролем `smtp-pass`; адреса из
 `reject` получают 550 на RCPT, `fail_data` — 451 на DATA, `drop_after_data` — связь рвётся после текста письма. В контейнере smoke.sh запускается вместе с приложением,
@@ -49,7 +51,7 @@ import socketserver
 import threading
 import uuid
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -551,6 +553,7 @@ def create_fakes() -> FastAPI:
     app.state.expired = set()
     app.state.issued = {}
     app.state.logins = []
+    app.state.schemas_for = {}
 
     @app.get("/predictive/ready")
     async def analytics_ready() -> JSONResponse:
@@ -691,7 +694,13 @@ def create_fakes() -> FastAPI:
     @app.get("/autograph/ServiceJSON/EnumSchemas")
     async def enum_schemas(session: str = "") -> JSONResponse:
         app.state.calls["EnumSchemas"] += 1
-        return check(session) or JSONResponse([{"ID": SCHEMAS[rights(session)], "Name": "Тестовая схема"}])
+        if (error := check(session)) is not None:
+            return error
+        # Тесты мультисхемы: app.state.schemas_for[token] = [{"ID": "...", "Name": "..."}, ...]
+        extra = getattr(app.state, "schemas_for", {}).get(rights(session))
+        if extra is not None:
+            return JSONResponse(extra)
+        return JSONResponse([{"ID": SCHEMAS[rights(session)], "Name": "Тестовая схема"}])
 
     @app.get("/autograph/ServiceJSON/EnumDevices")
     async def enum_devices(session: str = "", schemaID: str = "") -> JSONResponse:
@@ -699,9 +708,14 @@ def create_fakes() -> FastAPI:
         if (error := check(session)) is not None:
             return error
         owner = rights(session)
+        # Мультисхема: schemas_for[token] — все схемы логина видят один набор машин фейка.
+        allowed = {SCHEMAS[owner]}
+        extra = getattr(app.state, "schemas_for", {}).get(owner)
+        if extra is not None:
+            allowed = {s["ID"] for s in extra if s.get("ID")}
         return JSONResponse({
             "Groups": [{"ID": "g-1", "Name": "Колонна 1"}],
-            "Items": DEVICES[owner] if schemaID == SCHEMAS[owner] else [],
+            "Items": DEVICES[owner] if schemaID in allowed else [],
         })
 
     @app.get("/autograph/ServiceJSON/EnumParameters")
@@ -727,6 +741,42 @@ def create_fakes() -> FastAPI:
             return Response(raw[(app.state.calls["GetTripTables"] - 1) % len(raw)], media_type="application/json")
         sd, ed = datetime.strptime(SD, "%Y%m%d-%H%M"), datetime.strptime(ED, "%Y%m%d-%H%M")
         return JSONResponse(trip_tables(IDs, sd, ed, onlineParams.split(",")))
+
+    @app.get("/autograph/ServiceJSON/GetOnlineInfo")
+    async def get_online_info(session: str = "", schemaID: str = "", IDs: str = "") -> JSONResponse:
+        app.state.calls["GetOnlineInfo"] += 1
+        if (error := check(session)) is not None:
+            return error
+        owner = rights(session)
+        if schemaID != SCHEMAS.get(owner):
+            return JSONResponse([])
+        known = {d["ID"] for d in DEVICES.get(owner, [])}
+        # 16.09.2026 06:30 UTC → /Date(ms)/ как в примерах AutoGRAPH.
+        moved_at = int(datetime(2026, 9, 16, 6, 30, tzinfo=UTC).timestamp() * 1000)
+        parked_at = int(datetime(2026, 9, 16, 5, 0, tzinfo=UTC).timestamp() * 1000)
+        samples = {
+            "veh-1": {
+                "ID": "veh-1", "Name": "FAW №1", "State": 1, "Speed": 64.2, "Course": 186.3,
+                "Address": "Екатеринбург, ул. Малышева, 36",
+                "DT": f"/Date({moved_at})/",
+                "LastPosition": {"Lat": 56.8389, "Lng": 60.6057},
+                "_LastCoords": f"/Date({moved_at})/",
+                "_LastData": f"/Date({moved_at})/",
+            },
+            "veh-2": {
+                "ID": "veh-2", "Name": "Урал NEXT А001АА", "State": 0, "Speed": 0.0, "Course": -1,
+                "Address": "",
+                "DT": f"/Date({parked_at})/",
+                "LastPosition": {"Lat": 56.85, "Lng": 60.61},
+            },
+        }
+        out = []
+        for vid in [p.strip() for p in IDs.split(",") if p.strip()]:
+            if vid not in known:
+                out.append({"Key": vid, "Value": None})
+            else:
+                out.append({"Key": vid, "Value": samples.get(vid)})
+        return JSONResponse(out)
 
     app.state.smtp = None
 

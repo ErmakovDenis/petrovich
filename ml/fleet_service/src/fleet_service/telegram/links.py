@@ -187,6 +187,25 @@ class TelegramLinks:
 
         return await self._run(work, write=True)
 
+    async def set_schema(self, chat_id: str, schema_id: str, schema_name: str) -> Link | None:
+        """Сменить активную схему чата. Фильтр машин сбрасывается; отметки уведомлений чужой схемы удаляются."""
+        def work(conn: Connection) -> Link | None:
+            old = conn.execute(select(L).where(L.c.chat_id == chat_id)).first()
+            if old is None:
+                return None
+            if old.schema_id == schema_id:
+                if old.schema_name != schema_name:
+                    conn.execute(update(L).where(L.c.chat_id == chat_id).values(schema_name=schema_name))
+                return Link.of(conn.execute(select(L).where(L.c.chat_id == chat_id)).one())
+            sub = Subscription.model_validate(json.loads(old.settings)).model_copy(update={"vehicle_ids": None})
+            conn.execute(update(L).where(L.c.chat_id == chat_id).values(
+                schema_id=schema_id, schema_name=schema_name, settings=_settings_json(sub), access_warned_at=None,
+            ))
+            conn.execute(delete(N).where(N.c.chat_id == chat_id))
+            return Link.of(conn.execute(select(L).where(L.c.chat_id == chat_id)).one())
+
+        return await self._run(work, write=True)
+
     async def delete(self, chat_id: str) -> bool:
         def work(conn: Connection) -> bool:
             conn.execute(delete(IL).where(IL.c.chat_id == chat_id))

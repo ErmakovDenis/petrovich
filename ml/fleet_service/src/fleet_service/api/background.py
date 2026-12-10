@@ -43,27 +43,34 @@ async def grant_access(
     client: Annotated[AutoGraphClient, Depends(get_autograph_client)],
 ) -> AccessStatus:
     """Выдать или обновить доступ стенда для фоновой проверки: текущий токен сессии (из Authorization) и пояс.
-    Приложение вызывает это при каждом фоновом обновлении — стенд получает свежий токен. Пароль — только при
-    savePassword=true: стенд проверяет его входом в AutoGRAPH и хранит зашифрованным."""
+    Регистрируются все схемы EnumSchemas логина — скан и отчёты идут по каждому автопарку без переключения в UI.
+    Пароль — только при savePassword=true: стенд проверяет его входом в AutoGRAPH и хранит зашифрованным."""
     if not settings.background_configured or not access.can_store:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Фоновая проверка на стенде не включена")
     password = request.password.get_secret_value() if request.password else ""
     action = PasswordAction.CLEAR
+    session = user.session
     if request.save_password and password:
         if not name:
             raise HTTPException(UNPROCESSABLE, "Для входа стенда по паролю нужен логин AutoGRAPH (X-User-Name)")
         try:
-            token = await client.login(name, password, request.utc_offset_minutes)
+            session = await client.login(name, password, request.utc_offset_minutes)
         except LoginRejected:
             raise HTTPException(UNPROCESSABLE, "AutoGRAPH не принял логин или пароль — пароль на стенде не сохранён") \
                 from None
-        if user.schema_id not in await client.schema_ids(token):
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Схема AutoGRAPH недоступна этой учётной записи")
         action = PasswordAction.SET
     elif request.save_password:
         action = PasswordAction.KEEP
-    grant = await access.upsert(
-        request.device_id, user.schema_id, name, request.utc_offset_minutes, user.session, action, password or None
+    try:
+        schemas = await client.schemas(session)
+    except Exception as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Не удалось получить схемы AutoGRAPH") from e
+    if user.schema_id not in {s["id"] for s in schemas}:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Схема AutoGRAPH недоступна этой учётной записи")
+    # Активная схема первой — статус ответа про неё.
+    ordered = sorted(schemas, key=lambda s: 0 if s["id"] == user.schema_id else 1)
+    grant = await access.upsert_schemas(
+        request.device_id, ordered, name, request.utc_offset_minutes, session, action, password or None,
     )
     return await _status(settings, store, user, grant)
 
@@ -74,7 +81,7 @@ async def access_status(
     device_id: Annotated[str, Query(alias="deviceId", min_length=16, max_length=64)],
 ) -> AccessStatus:
     """Состояние доступа устройства и последняя проверка схемы."""
-    return await _status(settings, store, user, await access.get(device_id))
+    return await _status(settings, store, user, await access.get(device_id, user.schema_id))
 
 
 @router.post("/background/access/revoke", response_model=AccessStatus, response_model_by_alias=True)
@@ -83,9 +90,9 @@ async def revoke_access(
     store: Annotated[AnomalyRepository, Depends(get_store)],
 ) -> AccessStatus:
     """Отзыв доступа (выключили фоновую проверку, сменили адрес стенда или источник данных): токен и пароль
-    устройства удаляются со стенда, фоновые проверки от его имени прекращаются. Отозвать можно доступ своей схемы
-    или своего логина (устройство могло выдать его в прежней схеме); чужой — ответ тот же, запись не трогается."""
-    grant = await access.get(request.device_id)
+    устройства удаляются со стенда по всем схемам. Отозвать можно доступ своей схемы или своего логина; чужой —
+    ответ тот же, запись не трогается."""
+    grant = await access.get(request.device_id, user.schema_id) or await access.get(request.device_id)
     if grant is not None and (
         grant.schema_id == user.schema_id or user_key(grant.user_name, grant.device_id) == user_key(name, grant.device_id)
     ):

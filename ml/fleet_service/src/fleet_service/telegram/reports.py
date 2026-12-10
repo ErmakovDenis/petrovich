@@ -7,8 +7,12 @@
 
 Что входит — как в уведомлениях: выбранные машины, не выключенные события, важность по подписке (критичные всегда).
 Доклад — события, начавшиеся за последние сутки; сводка — за прошлую неделю пн–вс в сравнении с позапрошлой.
+
+К событиям добавляется «видимость»: источник ленты, время последней проверки и свежий срез активности машин
+(едут / стоят / не на связи) — чтобы пустой доклад не читался как «всё спокойно», когда данных нет.
 """
 
+import logging
 from collections import Counter
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
@@ -16,10 +20,17 @@ from datetime import date, datetime, time, timedelta
 from ..config import Settings
 from ..rules.baseline import java_time
 from ..schemas.contract import Severity, Vehicle
-from ..schemas.store import feed_list_filters
+from ..schemas.store import FeedSource, feed_list_filters
 from ..schemas.telegram import DailyReport, NamedCount, ReportEvent, ReportGroup, WeeklyReport, expand_muted_kinds
 from ..store.repository import AnomalyFilter, AnomalyRepository, Record, to_local
+from ..telemetry.activity import VehicleActivity
+from ..telemetry.service import TelemetryService
+from dataclasses import replace
+
 from .links import Link
+from .sessions import TelegramSessions
+
+log = logging.getLogger(__name__)
 
 # В группе доклада — не больше стольких событий (остальные — числом).
 GROUP_ITEMS = 5
@@ -40,11 +51,21 @@ def _due(local: datetime, at: str, sent_on: str | None) -> bool:
 
 
 class TelegramReports:
-    def __init__(self, settings: Settings, store: AnomalyRepository, analytics_ok: Callable[[], bool] = lambda: True):
-        """[analytics_ok] — отвечает ли сейчас аналитика (circuit breaker predictive закрыт)."""
+    def __init__(
+        self,
+        settings: Settings,
+        store: AnomalyRepository,
+        analytics_ok: Callable[[], bool] = lambda: True,
+        telemetry: TelemetryService | None = None,
+        sessions: TelegramSessions | None = None,
+    ):
+        """[analytics_ok] — отвечает ли сейчас аналитика (circuit breaker predictive закрыт).
+        [telemetry]/[sessions] — срез активности для доклада; без них поля fleet* остаются пустыми."""
         self._settings = settings
         self._store = store
         self._analytics_ok = analytics_ok
+        self._telemetry = telemetry
+        self._sessions = sessions
 
     @staticmethod
     def due(link: Link, now_utc: datetime) -> tuple[bool, bool]:
@@ -63,6 +84,36 @@ class TelegramReports:
     def _scope(self, link: Link, vehicles: list[Vehicle]) -> list[str]:
         chosen = link.subscription.vehicle_ids
         return [v.id for v in vehicles if chosen is None or v.id in chosen]
+
+    async def _visibility(self, link: Link, ids: list[str]) -> dict:
+        """Источник ленты, последняя проверка и счётчики активности по выбранным машинам."""
+        feed_source, _, _ = await self._store.feed_state(link.schema_id)
+        last_scan_at = await self._store.last_scan(link.schema_id)
+        online = idle = offline = None
+        if ids and self._telemetry is not None and self._sessions is not None:
+            try:
+                session = await self._sessions.session(link)
+                activity = await self._telemetry.fleet_activity(
+                    session, link.schema_id, link.utc_offset_minutes,
+                )
+                scoped = {v.id for v in activity.vehicles if v.id in ids}
+                rows = [v for v in activity.vehicles if v.id in scoped]
+                online = sum(v.activity == VehicleActivity.ON_LINE for v in rows)
+                idle = sum(v.activity == VehicleActivity.STOPPED for v in rows)
+                offline = sum(v.activity == VehicleActivity.OFFLINE for v in rows)
+                # Машины из подписки, которых не было в ответе активности, считаем без связи.
+                missing = len(ids) - len(rows)
+                if missing > 0:
+                    offline = (offline or 0) + missing
+            except Exception as e:
+                log.warning("telegram: доклад — активность машин недоступна: %s", e)
+        return {
+            "feed_source": feed_source.value if isinstance(feed_source, FeedSource) else str(feed_source),
+            "last_scan_at": last_scan_at,
+            "fleet_online": online,
+            "fleet_idle": idle,
+            "fleet_offline": offline,
+        }
 
     async def _records(self, link: Link, ids: list[str], start_utc: datetime, end_utc: datetime) -> list[Record]:
         """События по подписке чата, начавшиеся в [start_utc, end_utc); сначала новые.
@@ -86,17 +137,29 @@ class TelegramReports:
         )
         return [r for r in records if start_utc <= r.start_utc < end_utc]
 
-    async def daily(self, link: Link, vehicles: list[Vehicle], now_utc: datetime) -> DailyReport:
-        ids = self._scope(link, vehicles)
+    def _scoped(self, link: Link, schema_id: str, schema_name: str) -> Link:
+        return replace(link, schema_id=schema_id, schema_name=schema_name)
+
+    async def daily(self, link: Link, vehicles: list[Vehicle], now_utc: datetime,
+                    *, schema_id: str | None = None, schema_name: str | None = None) -> DailyReport:
+        sid = schema_id or link.schema_id
+        sname = schema_name or link.schema_name
+        scoped = self._scoped(link, sid, sname)
+        # Фильтр машин подписки — только для активной схемы чата; в чужой схеме — все видимые.
+        if sid != link.schema_id:
+            scoped = replace(scoped, subscription=link.subscription.model_copy(update={"vehicle_ids": None}))
+        ids = self._scope(scoped, vehicles)
         since = now_utc - timedelta(hours=24)
-        records = await self._records(link, ids, since, now_utc)
+        records = await self._records(scoped, ids, since, now_utc)
         by_title: dict[str, list[Record]] = {}
         for r in records:
             by_title.setdefault(r.title, []).append(r)
         groups = sorted(by_title.values(), key=lambda rs: (-len(rs), min(_rank(r.severity) for r in rs), rs[0].title))
-        offset = link.utc_offset_minutes
+        offset = scoped.utc_offset_minutes
+        visibility = await self._visibility(scoped, ids)
         return DailyReport(
-            chat_id=link.chat_id, since=java_time(to_local(since, offset)), vehicles=len(ids), total=len(records),
+            chat_id=scoped.chat_id, schema_id=scoped.schema_id, schema_name=scoped.schema_name,
+            since=java_time(to_local(since, offset)), vehicles=len(ids), total=len(records),
             critical=sum(r.severity == Severity.CRITICAL.value for r in records),
             open=sum(r.resolution is None for r in records),
             groups=[ReportGroup(title=rs[0].title, count=len(rs), items=[
@@ -105,23 +168,32 @@ class TelegramReports:
                 for r in rs[:GROUP_ITEMS]
             ]) for rs in groups],
             analytics_unavailable=not self._analytics_ok(),
+            **visibility,
         )
 
-    async def weekly(self, link: Link, vehicles: list[Vehicle], now_utc: datetime) -> WeeklyReport:
-        ids = self._scope(link, vehicles)
-        offset = link.utc_offset_minutes
+    async def weekly(self, link: Link, vehicles: list[Vehicle], now_utc: datetime,
+                     *, schema_id: str | None = None, schema_name: str | None = None) -> WeeklyReport:
+        sid = schema_id or link.schema_id
+        sname = schema_name or link.schema_name
+        scoped = self._scoped(link, sid, sname)
+        if sid != link.schema_id:
+            scoped = replace(scoped, subscription=link.subscription.model_copy(update={"vehicle_ids": None}))
+        ids = self._scope(scoped, vehicles)
+        offset = scoped.utc_offset_minutes
         today = to_local(now_utc, offset).date()
         monday = today - timedelta(days=today.weekday())
         week_from, week_to = monday - timedelta(days=7), monday - timedelta(days=1)
-        records = await self._records(link, ids, _utc(week_from, offset), _utc(monday, offset))
-        previous = await self._records(link, ids, _utc(week_from - timedelta(days=7), offset), _utc(week_from, offset))
+        records = await self._records(scoped, ids, _utc(week_from, offset), _utc(monday, offset))
+        previous = await self._records(scoped, ids, _utc(week_from - timedelta(days=7), offset), _utc(week_from, offset))
         kinds = Counter(r.title for r in records)
         per_vehicle: dict[str, list[Record]] = {}
         for r in records:
             per_vehicle.setdefault(r.vehicle_id, []).append(r)
         top = sorted(per_vehicle.values(), key=lambda rs: (-len(rs), rs[0].vehicle_name))[:TOP]
+        visibility = await self._visibility(scoped, ids)
         return WeeklyReport(
-            chat_id=link.chat_id, week_from=week_from.isoformat(), week_to=week_to.isoformat(),
+            chat_id=scoped.chat_id, schema_id=scoped.schema_id, schema_name=scoped.schema_name,
+            week_from=week_from.isoformat(), week_to=week_to.isoformat(),
             total=len(records), previous_total=len(previous),
             kinds=[NamedCount(name=name, count=n) for name, n in kinds.most_common(TOP)],
             confirmed=sum(r.resolution == "CONFIRMED" for r in records),
@@ -130,6 +202,7 @@ class TelegramReports:
             top_vehicles=[NamedCount(name=rs[0].vehicle_name, count=len(rs),
                                      detail=Counter(r.title for r in rs).most_common(1)[0][0]) for rs in top],
             vehicles=len(ids), quiet_vehicles=len(set(ids) - set(per_vehicle)),
+            **visibility,
         )
 
 

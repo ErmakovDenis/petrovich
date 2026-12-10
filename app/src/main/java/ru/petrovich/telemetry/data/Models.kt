@@ -136,11 +136,9 @@ data class WidgetStatsResponse(
 
 // ---------- Карта машины (3.14) ----------
 //
-// АвтоГРАФ Service API, с которым сегодня работает это приложение, не отдаёт ни широту/долготу,
-// ни геозоны (см. data/api/Dto.kt, data/api/AutoGraphApi.kt — там нет ни одного такого поля).
-// Поэтому реальных GPS-координат у нас честно нет, а карта в приложении — схема (как и в макете,
-// см. стр. 20: «Карта в прототипе — схема»), не привязанная к географии. Координаты ниже —
-// условные 0..1 по области схематичной карты, а не широта/долгота.
+// Последняя точка (lat/lng) приходит со стенда через GetOnlineInfo (`VehicleOnlineInfo`).
+// Трек и геозоны за день в Service API по-прежнему не берём — карта остаётся схемой (макет, стр. 20),
+// условные координаты 0..1 ниже — не географические.
 
 /** Точка трека на схематичной карте: условные координаты 0..1 (не географические). */
 data class RoutePoint(val x: Float, val y: Float, val at: LocalDateTime)
@@ -190,6 +188,34 @@ data class FleetVehicleActivity(
     /** ON_LINE | STOPPED | OFFLINE — как [ru.petrovich.telemetry.anomaly.VehicleActivity]. */
     val activity: String,
     @Serializable(LocalDateTimeSerializer::class) val lastContact: LocalDateTime? = null,
+)
+
+/**
+ * Ответ `GET /v1/fleet/online` — последнее местоположение из AutoGRAPH GetOnlineInfo.
+ */
+@Serializable
+data class FleetOnlineResponse(
+    @Serializable(LocalDateTimeSerializer::class) val updatedAt: LocalDateTime,
+    val vehicles: List<VehicleOnlineInfo> = emptyList(),
+)
+
+@Serializable
+data class VehicleOnlineInfo(
+    val id: String,
+    val name: String? = null,
+    val position: GeoPoint? = null,
+    @Serializable(LocalDateTimeSerializer::class) val at: LocalDateTime? = null,
+    /** PARK | MOVE | FLIGHT */
+    val state: String? = null,
+    val speedKmh: Double? = null,
+    val course: Double? = null,
+    val address: String? = null,
+)
+
+@Serializable
+data class GeoPoint(
+    val lat: Double,
+    val lng: Double,
 )
 
 /** Местное время без пояса: `2026-09-16T10:00:00` (секунды всегда, как у стенда); при разборе — любой ISO-вид. */

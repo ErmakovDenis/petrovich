@@ -43,7 +43,8 @@ def test_reply_through_openrouter(make_client, fakes):
     assert body["temperature"] == 0.2 and body["max_tokens"] == 1024
     assert body["provider"] == {"require_parameters": True, "data_collection": "deny"}
     assert [t["function"]["name"] for t in body["tools"]] == [
-        "list_vehicles", "get_vehicle_summary", "check_vehicle", "list_anomalies", "get_anomaly",
+        "list_vehicles", "get_vehicle_summary", "get_vehicle_location", "check_vehicle",
+        "list_anomalies", "get_anomaly", "archive_anomalies",
     ]
     system, clock, question = body["messages"]
     assert system["role"] == "system"

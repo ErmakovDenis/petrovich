@@ -10,6 +10,7 @@ FS_PETROVICH_AI_*.
 и вызывающий выбирает кэш API или общие правила по fallbackRules. Креды в логи не пишутся.
 """
 
+import asyncio
 import logging
 from datetime import date
 from typing import Any
@@ -31,6 +32,8 @@ class PetrovichAiClient:
         self._http = http
         # Cookie-сессия (значение petrovich_session); None — вход не выполнен или сессия отклонена (401).
         self._session: str | None = None
+        # Параллельные схемы фона не должны одновременно логиниться и затирать cookie.
+        self._lock = asyncio.Lock()
 
     @property
     def enabled(self) -> bool:
@@ -46,19 +49,22 @@ class PetrovichAiClient:
         if not self.enabled:
             return None
         try:
-            if self._session is None and not await self._login():
-                return None
-            return await self._pages(date_from, date_to)
+            async with self._lock:
+                if self._session is None and not await self._login():
+                    return None
+                return await self._pages(date_from, date_to)
         except (httpx.HTTPError, ValueError):
             log.warning("petrovich ai: лента событий не ответила", exc_info=True)
             return None
 
     async def _pages(self, date_from: date, date_to: date) -> list[dict[str, Any]] | None:
-        """Страницы ленты с текущей сессией; при 401 — один повторный вход и запрос заново."""
+        """Страницы ленты с текущей сессией; при 401 — один повторный вход и запрос заново.
+        Вызывать под self._lock."""
         items = await self._fetch(date_from, date_to)
         if items is not None:
             return items
         # Сессия истекла между проверкой и запросом (или отозвана): входим заново, повторяем один раз.
+        self._session = None
         if not await self._login():
             return None
         return await self._fetch(date_from, date_to)

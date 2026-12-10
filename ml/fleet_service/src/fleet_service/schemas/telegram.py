@@ -126,6 +126,9 @@ class Subscription(CamelModel):
     lists: ListSettings = Field(default_factory=ListSettings)
     card: CardSettings = Field(default_factory=CardSettings)
     reports: ReportSettings = Field(default_factory=ReportSettings)
+    # Общий показ: дом/доклад и TG — сводки по всем схемам логина; уведомления и отчёты всё равно
+    # формируются отдельно по каждой схеме.
+    combine_schemas: bool = False
 
     @field_validator("vehicle_ids")
     @classmethod
@@ -201,6 +204,22 @@ class MeResponse(LinkView):
     vehicles_error: str | None = None
 
 
+class SchemaOption(CamelModel):
+    id: str
+    name: str
+
+
+class ChatSchemasResponse(CamelModel):
+    """Схемы AutoGRAPH, доступные логину чата; current — активная на подключении."""
+
+    current_schema_id: str
+    schemas: list[SchemaOption] = Field(default_factory=list)
+
+
+class SetSchemaRequest(CamelModel):
+    schema_id: str = Field(min_length=1, max_length=64)
+
+
 class TelegramChats(CamelModel):
     """Для приложения: настроен ли бот, чаты пользователя в схеме с подписками и его машины (для выбора в подписке)."""
 
@@ -223,6 +242,8 @@ class Notice(CamelModel):
     # Сколько раз то же событие на этой машине пропущено как повтор с прошлого уведомления о нём.
     repeats: int = 0
     card: CardSettings = Field(default_factory=CardSettings)
+    # При общем показе — схема события (заголовок карточки).
+    schema_name: str | None = None
 
 
 class ChatProblems(CamelModel):
@@ -261,6 +282,9 @@ class DailyReport(CamelModel):
     """Утренний доклад (макет 7): события по подписке чата за сутки до момента доклада."""
 
     chat_id: str
+    # Схема этого доклада (при общем показе — несколько докладов подряд с разными схемами).
+    schema_id: str | None = None
+    schema_name: str | None = None
     # Начало периода, местное время ISO.
     since: str
     vehicles: int
@@ -271,6 +295,14 @@ class DailyReport(CamelModel):
     groups: list[ReportGroup] = Field(default_factory=list)
     # Аналитика стенда (predictive_antifraud) сейчас не отвечает — в докладе только события по правилам.
     analytics_unavailable: bool = False
+    # Источник ленты (api / api_cache / rules / unavailable) — чтобы не писать «спокойно», когда данных нет.
+    feed_source: str | None = None
+    # Когда стенд в последний раз обошёл схему, epoch millis; None — проверки ещё не было.
+    last_scan_at: int | None = None
+    # Свежая активность по подписке (ON_LINE / STOPPED / OFFLINE); None — AutoGRAPH не ответил на срез.
+    fleet_online: int | None = None
+    fleet_idle: int | None = None
+    fleet_offline: int | None = None
 
 
 class NamedCount(CamelModel):
@@ -284,6 +316,8 @@ class WeeklyReport(CamelModel):
     """Недельная сводка (макет 8) за прошлую неделю пн–вс по подписке чата."""
 
     chat_id: str
+    schema_id: str | None = None
+    schema_name: str | None = None
     # Понедельник и воскресенье недели, местные даты ISO.
     week_from: str
     week_to: str
@@ -296,6 +330,11 @@ class WeeklyReport(CamelModel):
     top_vehicles: list[NamedCount] = Field(default_factory=list)
     vehicles: int
     quiet_vehicles: int
+    feed_source: str | None = None
+    last_scan_at: int | None = None
+    fleet_online: int | None = None
+    fleet_idle: int | None = None
+    fleet_offline: int | None = None
 
 
 class Outbox(CamelModel):

@@ -9,6 +9,7 @@ from ..schemas.contract import Vehicle, VehicleTelemetry
 from ..schemas.widgets import WidgetStatsResponse
 from ..store.repository import AnomalyRepository
 from ..telemetry.activity import FleetActivityResponse
+from ..telemetry.online import FleetOnlineResponse
 from ..telemetry.service import PeriodInvalid, TelemetryService, VehicleNotFound
 from .deps import UserSession, get_limits, get_store, get_telemetry_service, require_session
 from .errors import UNPROCESSABLE
@@ -70,6 +71,24 @@ async def fleet_activity(
         return await service.fleet_activity(user.session, user.schema_id, utc_offset_minutes, lookback_hours)
     except PeriodInvalid as e:
         raise HTTPException(UNPROCESSABLE, str(e)) from None
+
+
+@router.get("/fleet/online", response_model=FleetOnlineResponse, response_model_by_alias=True)
+async def fleet_online(
+    user: User,
+    service: Service,
+    utc_offset_minutes: Annotated[int, Query(alias="utcOffsetMinutes", ge=-14 * 60, le=14 * 60)],
+    vehicle_ids: Annotated[
+        str | None,
+        Query(alias="vehicleIds", description="ID машин через запятую; пусто — все доступные пользователю"),
+    ] = None,
+) -> FleetOnlineResponse:
+    """Последнее местоположение ТС (AutoGRAPH GetOnlineInfo): координаты, скорость, адрес, состояние."""
+    ids = [p.strip() for p in (vehicle_ids or "").split(",") if p.strip()] or None
+    try:
+        return await service.online_info(user.session, user.schema_id, utc_offset_minutes, ids)
+    except VehicleNotFound as e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from None
 
 
 @router.get("/widget-stats", response_model=WidgetStatsResponse, response_model_by_alias=True)

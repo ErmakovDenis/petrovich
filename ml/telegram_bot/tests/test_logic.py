@@ -62,6 +62,14 @@ class FakeStand:
         self.telemetry_gap = True
         self.vehicles = [{"id": "veh-1", "name": "КАМАЗ 43118"}, {"id": "veh-2", "name": "Scania R450"}]
         self.events_calls: list = []
+        self.archive_calls: list = []
+        self.schema_id = "s-1"
+        self.schema_name = "Колонна <1>"
+        self.schemas_list = [
+            {"id": "s-1", "name": "Колонна <1>"},
+            {"id": "s-2", "name": "ИП Другой"},
+        ]
+        self.set_schema_calls: list = []
         self.export_items = [
             anomaly(),
             anomaly(id="e2", vehicleId="veh-2", eventTime="2026-09-15T08:00", resolution="FALSE_ALARM",
@@ -88,10 +96,26 @@ class FakeStand:
 
     async def me(self, chat_id):
         self._linked()
-        return {"chatId": str(chat_id), "schemaId": "s-1", "schemaName": "Колонна <1>", "userName": "ivanov",
+        return {"chatId": str(chat_id), "schemaId": self.schema_id, "schemaName": self.schema_name, "userName": "ivanov",
                 "utcOffsetMinutes": OFFSET, "subscription": dict(self.subscription), "linkedAt": 0,
                 "vehicles": self.vehicles,
                 "vehiclesError": None}
+
+    async def schemas(self, chat_id):
+        self._linked()
+        return {"currentSchemaId": self.schema_id, "schemas": list(self.schemas_list)}
+
+    async def set_schema(self, chat_id, schema_id):
+        self._linked()
+        self.set_schema_calls.append(schema_id)
+        match = next((s for s in self.schemas_list if s["id"] == schema_id), None)
+        if match is None:
+            raise StandError(403, "Нет доступа к этой схеме AutoGRAPH")
+        self.schema_id = match["id"]
+        self.schema_name = match["name"]
+        self.subscription = {**self.subscription, "vehicleIds": None}
+        return {"chatId": str(chat_id), "schemaId": self.schema_id, "schemaName": self.schema_name,
+                "userName": "ivanov", "utcOffsetMinutes": OFFSET, "subscription": dict(self.subscription), "linkedAt": 0}
 
     async def set_subscription(self, chat_id, sub):
         self._linked()
@@ -140,6 +164,20 @@ class FakeStand:
              "resolvedAt": 1_789_540_860_000 if resolution else None}  # 16.09.2026 06:41 UTC → 11:41
         self.items[anomaly_id] = a
         return a
+
+    async def archive(self, chat_id, before, offset, resolution="CONFIRMED", reason=None):
+        self._linked()
+        self.archive_calls.append((before, resolution, reason))
+        closed = 0
+        for a in self.items.values():
+            if a.get("resolution"):
+                continue
+            if datetime.fromisoformat(a["eventTime"]) < before:
+                a["resolution"] = resolution
+                a["falseAlarmReason"] = reason
+                a["resolvedBy"] = "ivanov"
+                closed += 1
+        return {"closed": closed}
 
     async def chat(self, chat_id, messages, offset, anomaly_id=None):
         self._linked()
@@ -236,6 +274,16 @@ def test_notice_card_with_memory(bot, stand):
     assert [[b.text for b in row] for row in card.buttons] == [["Разобраться с Петровичем"], ["График за ±3 часа"],
                                                                 ["Подтвердить", "Ложная тревога"]]
     assert more.text == "И ещё 2 события ждут решения — /problems"
+
+
+def test_notice_card_shows_schema_when_combine(bot, stand):
+    """Общий показ: в карточке — заголовок схемы из outbox.schemaName."""
+    stand.linked = True
+    stand.telemetry_gap = False
+    stand.outbox_data = {"notices": [{"chatId": str(CHAT), "anomaly": anomaly(), "utcOffsetMinutes": OFFSET,
+                                      "schemaName": "Колонна <1>"}]}
+    [(_, card)] = run(bot.outbox())
+    assert card.text.splitlines()[0] == "<b>«Колонна &lt;1&gt;» · Критично · Scania R450 К417АУ96</b>"
 
 
 def test_false_alarm_with_reason_and_return_to_work(bot, stand):
@@ -365,8 +413,8 @@ def test_daily_report_text_and_walk_through(bot, stand):
     stand.linked = True
     r = run(bot.report(CHAT))
     assert r.text.splitlines()[:2] == [
-        "<b>Доклад за сутки</b>",  # 12:00 — уже не «доброе утро»
-        "С 12:00 15 сентября по 10 машинам найдено 3 события — все критичные; ждут решения 2.",
+        "<b>Доклад за сутки · 15–16 сентября</b>",  # 12:00 — уже не «доброе утро»
+        "С 12:00 15 сентября до 12:00 16 сентября по 10 машинам найдено 3 события — все критичные; ждут решения 2.",
     ]
     assert "<b>Резкое падение уровня топлива — 2:</b>\n• КАМАЗ 43118, 00:55\n• Volvo FH 500, 15.09 в 20:05 ✓" in r.text
     assert "• Scania R450, 15.09 в 15:40\n• и ещё 6" in r.text
@@ -387,12 +435,13 @@ def test_reports_come_with_outbox(bot, stand):
     [(_, daily), (_, weekly)] = run(bot.outbox())
     assert "Доклад за сутки" in daily.text
     assert weekly.text.splitlines()[:4] == [
-        "<b>Сводка за неделю 7–13 сентября</b>",
-        "Событий: 36 (на прошлой неделе 33).",
+        "<b>Сводка за неделю · 7–13 сентября</b>",
+        "Период: 7–13 сентября. Событий: 36 (на прошлой неделе 33).",
         "Перегрев двигателя — 18, напряжение вне нормы — 11.",
         "Решений за неделю не принимали: ждут все 36.",
     ]
-    assert "1. Scania R450 К417АУ96 — 9, перегрев двигателя." in weekly.text and "Без событий: 3 машины из 10." in weekly.text
+    assert "1. Scania R450 К417АУ96 — 9, перегрев двигателя." in weekly.text
+    assert "Без событий в ленте: 3 машины из 10." in weekly.text
     assert weekly.buttons[0][0].text == "Незакрытые события"
 
 
@@ -506,10 +555,38 @@ def test_compare_weeks(bot, stand):
 
 def test_menu_and_analytics_note(bot, stand):
     stand.linked = True
-    assert run(bot.text(CHAT, "Доклад сейчас"))[0].text.startswith("<b>Доклад за сутки</b>")
+    assert run(bot.text(CHAT, "Доклад сейчас"))[0].text.startswith("<b>Доклад за сутки · ")
     assert run(bot.text(CHAT, "Уведомления"))[0].text.startswith("<b>Настройки</b>")
     note = T.daily_report({**DAILY, "analyticsUnavailable": True}, OFFSET, NOW_UTC)
     assert note.endswith("\n\nПредиктивная проверка недоступна — выводы только по правилам.")
+
+
+def test_daily_report_does_not_say_calm_without_coverage():
+    empty = {**DAILY, "total": 0, "critical": 0, "open": 0, "groups": []}
+    unavailable = T.daily_report({**empty, "feedSource": "unavailable"}, OFFSET, NOW_UTC)
+    assert "событий не найдено — всё спокойно" not in unavailable
+    assert "ленту сейчас не разобрать" in unavailable
+    never = T.daily_report({**empty, "feedSource": "rules", "lastScanAt": None}, OFFSET, NOW_UTC)
+    assert "ещё не проверял парк" in never
+    offline = T.daily_report(
+        {**empty, "feedSource": "rules", "lastScanAt": 1, "fleetOnline": 0, "fleetIdle": 0, "fleetOffline": 10},
+        OFFSET, NOW_UTC,
+    )
+    assert "свежих данных с машин нет" in offline
+    idle = T.daily_report(
+        {**empty, "feedSource": "rules", "lastScanAt": 1, "fleetOnline": 0, "fleetIdle": 8, "fleetOffline": 2},
+        OFFSET, NOW_UTC,
+    )
+    assert "не двигались" in idle
+    calm = T.daily_report(
+        {**empty, "feedSource": "rules", "lastScanAt": 1, "fleetOnline": 3, "fleetIdle": 5, "fleetOffline": 2},
+        OFFSET, NOW_UTC,
+    )
+    assert "всё спокойно" in calm
+    with_events = T.daily_report(
+        {**DAILY, "fleetOnline": 0, "fleetIdle": 2, "fleetOffline": 8}, OFFSET, NOW_UTC,
+    )
+    assert "Сейчас: без связи 8, не двигались 2 из 10." in with_events
 
 
 def test_export_periods():
@@ -525,6 +602,23 @@ def test_export_periods():
 # --- списки и настройки (макет 11) ---
 
 
+def test_archive_from_problems_and_text(bot, stand):
+    stand.linked = True
+    # Событие «сейчас» — не архивируется; старое — да.
+    stand.items["old"] = anomaly(id="old", eventTime="2026-09-01T10:00")
+    r = run(bot.problems(CHAT))
+    assert any(b.text == "В архив старше 7 дней" for row in (r.buttons or []) for b in row)
+    ask = press(bot, "ar:ask").replies[0]
+    assert "старше 7 дней" in ask.text and any(b.data == "ar:7" for row in ask.buttons for b in row)
+    done = press(bot, "ar:7").replies[0]
+    assert "В архив закрыто: 1" in done.text
+    assert stand.items["old"]["resolution"] == "CONFIRMED"
+    assert stand.items[ANOMALY_ID].get("resolution") is None
+    assert stand.archive_calls and stand.archive_calls[0][1] == "CONFIRMED"
+    # Текст / команда — то же подтверждение.
+    assert "Закрыть все открытые" in run(bot.text(CHAT, "архив"))[0].text
+
+
 def test_problems_and_park(bot, stand):
     stand.linked = True
     r = run(bot.problems(CHAT))
@@ -534,6 +628,23 @@ def test_problems_and_park(bot, stand):
     assert "• Scania R450 — 1" in park.text and "Без неразобранных событий: 1 из 2." in park.text
     stand.items.clear()
     assert run(bot.problems(CHAT)).text.startswith("Всё в порядке")
+
+
+def test_schema_switch_from_settings_and_command(bot, stand):
+    stand.linked = True
+    stand.subscription["vehicleIds"] = ["veh-2"]
+    picker = run(bot.schema_picker(CHAT))
+    assert "Схема автопарка" in picker.text and "Колонна &lt;1&gt;" in picker.text
+    assert any(b.data.startswith("s:sc:") for row in picker.buttons for b in row)
+    # Кнопка второй схемы (не текущая).
+    other = next(b for row in picker.buttons for b in row if b.data.startswith("s:sc:") and not b.text.startswith("✓"))
+    done = press(bot, other.data).replies[0]
+    assert stand.set_schema_calls == ["s-2"] and stand.schema_id == "s-2"
+    assert stand.subscription["vehicleIds"] is None
+    assert "ИП Другой" in done.text
+    settings = run(bot.settings(CHAT))
+    assert any(b.data == "s:sch" for row in settings.buttons for b in row)
+    assert "сменить: /schema" in settings.text
 
 
 def test_settings_toggles_go_to_stand(bot, stand):

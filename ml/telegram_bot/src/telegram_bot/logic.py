@@ -200,7 +200,10 @@ def review_buttons(key: str) -> list[list[Button]]:
 def settings_buttons(sub: dict) -> list[list[Button]]:
     limit = sub.get("dailyLimit")
     quiet = sub.get("quietFromHour")
+    combine = "вкл" if sub.get("combineSchemas") else "выкл"
     return [
+        [Button("Схема автопарка", "s:sch")],
+        [Button(f"Общий показ схем: {combine}", "s:comb")],
         [Button("Мои машины", "s:veh:0"), Button("События", "s:ev")],
         [Button(f"Предупреждения: {'вкл' if sub.get('warnings') else 'выкл'}", "s:w"),
          Button(f"Инфо: {'вкл' if sub.get('info') else 'выкл'}", "s:i")],
@@ -262,7 +265,8 @@ class Petrovich:
             await self._me(chat_id)
         return st.offset
 
-    async def _card(self, chat_id: int, a: dict, offset: int, edit: bool = False, repeats: int = 0) -> Reply:
+    async def _card(self, chat_id: int, a: dict, offset: int, edit: bool = False, repeats: int = 0,
+                    schema_name: str | None = None) -> Reply:
         """Карточка события по настройкам чата: какие строки и кнопки показывать."""
         st = self.state(chat_id)
         if st.card is None:
@@ -270,7 +274,8 @@ class Petrovich:
                 await self._me(chat_id)
         card = st.card or {}
         key = self._refs.key(a["id"])
-        text = T.card(a, offset, self._previous.get(key), self._clock(), card, repeats, self._checks.get(key))
+        text = T.card(a, offset, self._previous.get(key), self._clock(), card, repeats, self._checks.get(key),
+                      schema_name=schema_name)
         return Reply(text, card_buttons(key, bool(a.get("resolution")), card, data_hours(a)), edit=edit)
 
     async def _recheck(self, chat_id: int, a: dict, offset: int) -> None:
@@ -369,7 +374,22 @@ class Petrovich:
             return await self._failed(chat_id, e)
         today = T.local_now(offset, self._clock()).date()
         rows = [[Button(T.problem_button(a, today)[:64], f"c:{self._refs.key(a['id'])}")] for a in data["items"]]
+        if data["total"]:
+            rows.append([Button("В архив старше 7 дней", "ar:ask")])
         return Reply(T.problems(data["total"], len(data["items"]), data.get("lists")), rows or None)
+
+    def archive_ask(self, days: int = 7) -> Reply:
+        return Reply(T.archive_confirm(days), [[Button("Да, в архив", f"ar:{days}"), Button("Отмена", "ar:no")]])
+
+    async def archive_run(self, chat_id: int, days: int = 7) -> Reply:
+        try:
+            offset = await self._offset(chat_id)
+            before = T.local_now(offset, self._clock()).replace(second=0, microsecond=0) - timedelta(days=days)
+            data = await self._stand.archive(chat_id, before, offset)
+        except StandError as e:
+            return await self._failed(chat_id, e)
+        return Reply(T.archive_done(int(data.get("closed") or 0), days),
+                     [[Button("Открыть ленту", "pl")]])
 
     async def park(self, chat_id: int) -> Reply:
         try:
@@ -411,6 +431,27 @@ class Petrovich:
             return await self._failed(chat_id, e, edit=edit)
         return Reply(T.settings(me), settings_buttons(me["subscription"]), edit=edit)
 
+    async def schema_picker(self, chat_id: int, edit: bool = False) -> Reply:
+        try:
+            data = await self._stand.schemas(chat_id)
+        except StandError as e:
+            return await self._failed(chat_id, e, edit=edit)
+        current = data.get("currentSchemaId")
+        rows = []
+        for s in data.get("schemas") or []:
+            mark = "✓ " if s["id"] == current else ""
+            rows.append([Button(f"{mark}{s['name']}"[:64], f"s:sc:{self._refs.key(s['id'])}")])
+        rows.append([Button("‹ Назад", "s:home")])
+        return Reply(T.schema_picker(data), rows, edit=edit)
+
+    async def schema_set(self, chat_id: int, schema_id: str) -> Reply:
+        try:
+            view = await self._stand.set_schema(chat_id, schema_id)
+        except StandError as e:
+            return await self._failed(chat_id, e)
+        return Reply(T.schema_switched(view.get("schemaName") or schema_id),
+                     [[Button("Открыть настройки", "s:home"), Button("Проблемы", "pl")]])
+
     # --- текст пользователя ---
 
     async def text(self, chat_id: int, text: str) -> list[Reply]:
@@ -423,9 +464,13 @@ class Petrovich:
             answer = await self._resolve(chat_id, anomaly_id, "FALSE_ALARM", text[:500], new_message=True)
             return answer.replies or [Reply(T.h(answer.toast or ""))]
         aliases = {"проблемы": self.problems, "настройки": self.settings, "уведомления": self.settings,
-                   "парк": self.park, "доклад сейчас": self.report, "доклад": self.report}
-        if text.lower() in aliases:
-            return [await aliases[text.lower()](chat_id)]
+                   "парк": self.park, "доклад сейчас": self.report, "доклад": self.report,
+                   "схема": self.schema_picker, "схемы": self.schema_picker}
+        low = text.lower()
+        if low in aliases:
+            return [await aliases[low](chat_id)]
+        if low in {"архив", "в архив", "архивировать"}:
+            return [self.archive_ask()]
         if text.lower() == "помощь":
             return [self.help()]
         if text.lower().startswith("выгруз"):
@@ -470,6 +515,14 @@ class Petrovich:
             return await self._settings_action(chat_id, rest)
         if action == "pl":
             return Answer([await self.problems(chat_id)])
+        if action == "ar":
+            if rest == "ask":
+                return Answer([self.archive_ask()])
+            if rest == "no":
+                return Answer([Reply("Оставил без изменений.")])
+            if rest.isdigit() and 1 <= int(rest) <= 365:
+                return Answer([await self.archive_run(chat_id, int(rest))])
+            return Answer(toast=T.STALE_BUTTON, alert=True)
         if action == "rq":
             return await self._next_in_queue(chat_id, rest)
         if action in ("x", "xc", "xv"):
@@ -723,6 +776,13 @@ class Petrovich:
         try:
             if op == "home":
                 return Answer([await self.settings(chat_id, edit=True)])
+            if op == "sch":
+                return Answer([await self.schema_picker(chat_id, edit=True)])
+            if op == "sc":
+                schema_id = self._refs.value(arg)
+                if schema_id is None:
+                    return Answer(toast=T.STALE_BUTTON, alert=True)
+                return Answer([await self.schema_set(chat_id, schema_id)])
             if op == "off":
                 return Answer([Reply("Отключить бота от схемы? Уведомления и вопросы перестанут работать, пока вы снова "
                                      "не подключите его из приложения.",
@@ -753,6 +813,7 @@ class Petrovich:
                 return Answer([self._events_view(sub)])
             changes = {"w": lambda s: {**s, "warnings": not s.get("warnings")},
                        "i": lambda s: {**s, "info": not s.get("info")},
+                       "comb": lambda s: {**s, "combineSchemas": not s.get("combineSchemas")},
                        "lim": next_limit, "q": next_quiet, "rt": next_daily, "rd": toggle_weekdays,
                        "rw": next_weekly}
             if op in changes:
@@ -813,7 +874,8 @@ class Petrovich:
             if (n.get("card") or {}).get("recheck", True):
                 await self._recheck(chat_id, n["anomaly"], n["utcOffsetMinutes"])
             out.append((chat_id, await self._card(chat_id, n["anomaly"], n["utcOffsetMinutes"],
-                                                  repeats=n.get("repeats") or 0)))
+                                                  repeats=n.get("repeats") or 0,
+                                                  schema_name=n.get("schemaName"))))
         for m in data.get("messages") or []:
             out.append((int(m["chatId"]), Reply(T.h(m["text"]))))
         for d in data.get("daily") or []:

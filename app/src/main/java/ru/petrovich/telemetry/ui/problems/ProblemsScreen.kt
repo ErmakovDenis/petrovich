@@ -47,6 +47,7 @@ import ru.petrovich.telemetry.anomaly.FeedSource
 import ru.petrovich.telemetry.anomaly.Resolution
 import ru.petrovich.telemetry.ui.common.PrimaryButton
 import ru.petrovich.telemetry.ui.common.SectionLabel
+import ru.petrovich.telemetry.ui.common.SoftButton
 import ru.petrovich.telemetry.ui.common.SurfaceCard
 import ru.petrovich.telemetry.ui.common.VehicleFilterBar
 import ru.petrovich.telemetry.ui.common.hhmm
@@ -74,6 +75,7 @@ fun ProblemsScreen(
     val settings by ServiceLocator.settings.settings.collectAsStateWithLifecycle(initialValue = null)
     val anomalies = remember(all, settings?.mutedKinds) { all.shown(settings?.mutedKinds.orEmpty()) }
     var scanning by remember { mutableStateOf(false) }
+    var archiving by remember { mutableStateOf(false) }
     var vehicleId by remember { mutableStateOf<String?>(null) }
     val fleet by ServiceLocator.fleetCache.state.collectAsStateWithLifecycle()
     val vehicles = remember(fleet.vehicles, anomalies) {
@@ -140,6 +142,19 @@ fun ProblemsScreen(
         }
     }
 
+    fun archiveOld() {
+        if (archiving) return
+        archiving = true
+        scope.launch {
+            val msg = runCatchingCancellable { ServiceLocator.anomalySync.archiveOlderThan(7) }.fold(
+                onSuccess = { n -> if (n == 0) "Старых открытых событий нет" else "В архив закрыто: $n" },
+                onFailure = { "Не удалось архивировать: ${it.message}" },
+            )
+            archiving = false
+            snackbar.showSnackbar(msg)
+        }
+    }
+
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, containerColor = c.bg, contentWindowInsets = WindowInsets(0, 0, 0, 0)) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -193,6 +208,14 @@ fun ProblemsScreen(
                                 "Разобрать по порядку · $newCount ${pluralNew(newCount)}",
                                 onClick = onTriage,
                                 modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        item(key = "archive") {
+                            SoftButton(
+                                if (archiving) "Архивируем…" else "В архив старше 7 дней",
+                                onClick = ::archiveOld,
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !archiving && !scanning,
                             )
                         }
                     }

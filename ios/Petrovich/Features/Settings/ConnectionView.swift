@@ -44,6 +44,13 @@ struct ConnectionView: View {
                     if let status {
                         Text(status).font(.caption).foregroundStyle(c.muted)
                     }
+                    Text("Схема / автопарк")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(c.ink)
+                        .padding(.top, 4)
+                    Text("Активная схема AutoGRAPH. Другие схемы того же логина можно выбрать здесь — лента и парк переключатся.")
+                        .font(.caption)
+                        .foregroundStyle(c.muted)
                     if !settings.schemaName.isEmpty {
                         Text("Текущая: \(settings.schemaName)")
                             .font(.subheadline)
@@ -56,6 +63,12 @@ struct ConnectionView: View {
                             fleet.refreshSessionBindings()
                             if changed {
                                 invalidateIdentity("Схема изменена — подтвердите привязку заново")
+                                Task {
+                                    await fleet.loadVehicles()
+                                    if settings.backgroundOnServer {
+                                        await fleet.syncBackgroundAccess()
+                                    }
+                                }
                             }
                         } label: {
                             HStack {
@@ -276,6 +289,7 @@ struct ConnectionView: View {
             password = settings.password ?? ""
             serverURL = settings.serverURL
             identity.refreshLocalState()
+            Task { await refreshSchemasIfNeeded() }
         }
         .task {
             _ = await identity.cleanupIfNeeded()
@@ -415,6 +429,23 @@ struct ConnectionView: View {
         }
         if identity.state.pendingRevocation || identity.state.hasLocalRecord {
             identityMessage = message
+        }
+    }
+
+    private func refreshSchemasIfNeeded() async {
+        guard schemas.isEmpty else { return }
+        let token = settings.sessionToken
+        if !token.isEmpty {
+            if let list = try? await autoGraph.schemas(sessionToken: token), !list.isEmpty {
+                schemas = list
+                return
+            }
+        }
+        guard !user.isEmpty, !password.isEmpty else { return }
+        guard let fresh = try? await autoGraph.login(userName: user, password: password) else { return }
+        settings.sessionToken = fresh
+        if let list = try? await autoGraph.schemas(sessionToken: fresh) {
+            schemas = list
         }
     }
 

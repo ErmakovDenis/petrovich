@@ -40,6 +40,20 @@ data class AnomalyListResponse(
 @Serializable
 data class ResolveRequest(val resolution: Resolution?, val reason: String? = null, val utcOffsetMinutes: Int)
 
+/** Тело `POST /v1/anomalies/archive`: массово закрыть открытые события старше [before]. */
+@Serializable
+data class ArchiveRequest(
+    val before: String,
+    val utcOffsetMinutes: Int,
+    val resolution: Resolution = Resolution.CONFIRMED,
+    val reason: String? = null,
+    val vehicleIds: List<String>? = null,
+    val limit: Int = 5000,
+)
+
+@Serializable
+data class ArchiveResponse(val closed: Int)
+
 /** Тело `POST /v1/anomalies/scan`: проверка с сохранением. */
 @Serializable
 data class ScanRequest(
@@ -122,9 +136,13 @@ class StandAnomalies(
     private val stand: StandClient,
     private val utcOffsetMinutes: () -> Int = StandRequests::utcOffsetMinutes,
 ) {
-    /** Последние [limit] аномалий машин пользователя, сначала новые. */
-    suspend fun list(limit: Int): AnomalyListResponse {
-        val text = stand.get("v1/anomalies", mapOf("utcOffsetMinutes" to utcOffsetMinutes().toString(), "limit" to limit.toString()))
+    /** Последние [limit] аномалий машин пользователя, сначала новые. [schemaId] — чужая схема того же логина. */
+    suspend fun list(limit: Int, schemaId: String? = null): AnomalyListResponse {
+        val text = stand.get(
+            "v1/anomalies",
+            mapOf("utcOffsetMinutes" to utcOffsetMinutes().toString(), "limit" to limit.toString()),
+            schemaId = schemaId,
+        )
         return StandRequests.decode(AnomalyListResponse.serializer(), text)
     }
 
@@ -151,6 +169,26 @@ class StandAnomalies(
     suspend fun resolve(id: String, resolution: Resolution?, reason: String?): Anomaly {
         val body = ApiFactory.json.encodeToString(ResolveRequest.serializer(), ResolveRequest(resolution, reason, utcOffsetMinutes()))
         return StandRequests.decode(Anomaly.serializer(), stand.post(listOf("v1", "anomalies", id, "resolve"), body))
+    }
+
+    /** Закрыть открытые события, начавшиеся раньше [before] — вкладка «Закрыты». */
+    suspend fun archive(
+        before: LocalDateTime,
+        resolution: Resolution = Resolution.CONFIRMED,
+        reason: String? = null,
+        vehicleIds: List<String>? = null,
+    ): Int {
+        val body = ApiFactory.json.encodeToString(
+            ArchiveRequest.serializer(),
+            ArchiveRequest(
+                before = StandRequests.format(before),
+                utcOffsetMinutes = utcOffsetMinutes(),
+                resolution = resolution,
+                reason = reason,
+                vehicleIds = vehicleIds,
+            ),
+        )
+        return StandRequests.decode(ArchiveResponse.serializer(), stand.post("v1/anomalies/archive", body)).closed
     }
 
     /** Разовый перенос локальной истории: стенд проверяет периоды вокруг событий и переносит решения. */

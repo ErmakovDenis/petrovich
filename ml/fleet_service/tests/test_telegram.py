@@ -8,10 +8,11 @@ import pytest
 
 from fleet_service.api.deps import NOT_LINKED
 from fleet_service.background.crypto import generate_key
-from fleet_service.telegram.sessions import NO_ACCESS
+from fleet_service.schemas.store import FeedSource
+from fleet_service.telegram.sessions import AG_UNAVAILABLE, NO_ACCESS
 
 from .conftest import AUTH, ask, test_settings
-from .fakes import FAKE_AI_PASSWORD, FAKE_AI_USER, LOGIN_PASSWORD, OTHER_TOKEN, PETROVICH_AI_EVENTS, SCHEMA_ID, VALID_TOKEN
+from .fakes import LOGIN_PASSWORD, OTHER_TOKEN, SCHEMA_ID, VALID_TOKEN
 
 KEY = generate_key()
 BOT_TOKEN = "bot-secret"
@@ -239,6 +240,37 @@ def test_me_without_access_still_answers(client, fakes):
     assert me.status_code == 200 and me.json()["vehicles"] == [] and me.json()["vehiclesError"] == NO_ACCESS
 
 
+def test_chat_schemas_list_and_switch(client, fakes):
+    """GET /me/schemas и POST /me/schema: переключение активной схемы, сброс vehicleIds, отказ без права."""
+    fakes.state.schemas_for[VALID_TOKEN] = [
+        {"ID": "schema-1", "Name": "Колонна"},
+        {"ID": "schema-2", "Name": "ИП Другой"},
+    ]
+    grant(client)
+    connect(client)
+    subscribe(client, vehicleIds=["veh-2"])
+    listed = client.get("/v1/telegram/me/schemas", headers=chat())
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["currentSchemaId"] == "schema-1"
+    assert [s["id"] for s in body["schemas"]] == ["schema-1", "schema-2"]
+    assert body["schemas"][1]["name"] == "ИП Другой"
+
+    forbidden = client.post("/v1/telegram/me/schema", json={"schemaId": "schema-missing"}, headers=chat())
+    assert forbidden.status_code == 403
+
+    switched = client.post("/v1/telegram/me/schema", json={"schemaId": "schema-2"}, headers=chat())
+    assert switched.status_code == 200, switched.text
+    view = switched.json()
+    assert (view["schemaId"], view["schemaName"]) == ("schema-2", "ИП Другой")
+    assert view["subscription"]["vehicleIds"] is None
+
+    me = client.get("/v1/telegram/me", headers=chat()).json()
+    assert me["schemaId"] == "schema-2"
+    again = client.get("/v1/telegram/me/schemas", headers=chat()).json()
+    assert again["currentSchemaId"] == "schema-2"
+
+
 def pair_code(client, chat_id=CHAT, title="@petr") -> str:
     r = client.post("/v1/telegram/bot/pair-code", json={"chatId": chat_id, "title": title}, headers=BOT)
     assert r.status_code == 200, r.text
@@ -420,6 +452,19 @@ def test_lost_access_is_reported_once(client, fakes):
     assert outbox(client)["messages"] == [{"chatId": CHAT, "text": NO_ACCESS}]
 
 
+def test_autograph_outage_is_reported_once(client):
+    grant(client)
+    connect(client)
+    # Живой доступ, но токен «down» — AutoGRAPH отвечает 500 (как потеря сигнала AG).
+    client.portal.call(client.app.state.access.set_token, DEVICE, "down")
+    assert outbox(client)["messages"] == [{"chatId": CHAT, "text": AG_UNAVAILABLE}]
+    assert outbox(client)["messages"] == []
+    client.portal.call(client.app.state.access.set_token, DEVICE, VALID_TOKEN)
+    assert outbox(client)["messages"] == []
+    client.portal.call(client.app.state.access.set_token, DEVICE, "down")
+    assert outbox(client)["messages"] == [{"chatId": CHAT, "text": AG_UNAVAILABLE}]
+
+
 # --- настройки из приложения: события, повторы, списки, карточка ---
 
 
@@ -516,12 +561,49 @@ def test_daily_report_comes_once_at_its_time(client):
     assert report["chatId"] == CHAT and report["since"] == "2026-09-15T10:00" and report["vehicles"] == 2
     assert report["total"] == 3 and report["open"] == 3
     assert report["analyticsUnavailable"] is False
+    assert report["feedSource"] in {"api", "api_cache", "rules"}
+    assert report["lastScanAt"] is not None
+    assert report["fleetOnline"] + report["fleetIdle"] + report["fleetOffline"] == 2
     [group] = report["groups"]
     assert group["title"] == "Слив топлива" and group["count"] == 3
     assert [e["eventTime"] for e in group["items"]] == ["2026-09-16T08:30", "2026-09-16T07:30", "2026-09-16T06:30"]
     # Сегодня уже был; завтра — снова.
     assert pull_at(client, WEDNESDAY_10 + timedelta(minutes=30))["daily"] == []
     assert len(pull_at(client, WEDNESDAY_10 + timedelta(days=1))["daily"]) == 1
+
+
+def test_combine_schemas_sends_daily_per_schema(client, fakes):
+    """Общий показ: в outbox — отдельный доклад на каждую схему логина, с именем схемы."""
+    fakes.state.schemas_for[VALID_TOKEN] = [
+        {"ID": "schema-1", "Name": "Колонна"},
+        {"ID": "schema-2", "Name": "ИП Другой"},
+    ]
+    grant(client)
+    connect(client)
+    scan(client)
+    subscribe(client, combineSchemas=True)
+    daily = pull_at(client, WEDNESDAY_10)["daily"]
+    assert len(daily) == 2
+    by_name = {r["schemaName"]: r for r in daily}
+    assert set(by_name) == {"Колонна", "ИП Другой"}
+    assert by_name["Колонна"]["total"] == 3 and by_name["Колонна"]["schemaId"] == "schema-1"
+    assert by_name["ИП Другой"]["schemaId"] == "schema-2"
+    # Без тоггла — один доклад активной схемы, без заголовка схемы в тексте.
+    subscribe(client, combineSchemas=False)
+    alone = pull_at(client, WEDNESDAY_10 + timedelta(days=1))["daily"]
+    assert len(alone) == 1 and alone[0]["schemaId"] == "schema-1" and alone[0]["schemaName"] is None
+
+
+def test_empty_daily_report_carries_visibility(client):
+    """Пустой доклад при недоступной ленте — feedSource=unavailable (бот не пишет «спокойно»)."""
+    grant(client)
+    connect(client)
+    client.portal.call(
+        lambda: client.app.state.store.set_feed_state(SCHEMA_ID, FeedSource.UNAVAILABLE, fallback_rules=False),
+    )
+    [report] = pull_at(client, WEDNESDAY_10)["daily"]
+    assert report["total"] == 0 and report["feedSource"] == "unavailable"
+    assert report["vehicles"] == 2 and report["lastScanAt"] is None
 
 
 def test_late_and_switched_off_reports_are_not_sent(client):

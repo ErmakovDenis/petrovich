@@ -1,13 +1,14 @@
 """Событие ленты «Petrovich AI» → аномалия контракта стенда (как ApiAnomalyChecker.kt в приложении).
 
 id стабилен (`api|<kind>|<id>`) — хранилище дедуплицирует по нему повторные проверки, как у правил. Машина ленты
-сопоставляется с парком схемы по имени (точное совпадение, затем вхождение) — у сервиса свои id, не id AutoGRAPH.
+сопоставляется с парком схемы по имени и госномеру (у сервиса свои id, не id AutoGRAPH).
 """
 
 import logging
 from datetime import UTC, datetime, timedelta
 
 from ..schemas.contract import Anomaly, MetricCategory, Severity, Vehicle
+from ..telemetry import plates
 
 log = logging.getLogger(__name__)
 
@@ -39,13 +40,61 @@ _KIND_CATEGORY = {
 _SEVERITY = {"high": Severity.CRITICAL, "med": Severity.WARNING}
 
 
-def match_vehicle(name: str, vehicles: list[Vehicle]) -> Vehicle | None:
-    """Машина парка схемы для имени из ленты: точное совпадение, затем вхождение (нормализуем регистр и пробелы)."""
-    exact = next((v for v in vehicles if v.name == name), None)
-    if exact is not None:
-        return exact
-    norm = " ".join(name.lower().split())
-    return next((v for v in vehicles if norm and norm in " ".join(v.name.lower().split())), None)
+def _vehicle_plates(vehicle: Vehicle) -> set[str]:
+    """Нормализованные госномера машины: поле plate и номер, вытащенный из имени."""
+    out: set[str] = set()
+    if vehicle.plate:
+        out.add(plates.normalize(vehicle.plate))
+        extracted_plate = plates.from_name(vehicle.plate)
+        if extracted_plate:
+            out.add(extracted_plate)
+    extracted = plates.from_name(vehicle.name)
+    if extracted:
+        out.add(extracted)
+    return {p for p in out if p}
+
+
+def _feed_plate(name: str, plate: str | None) -> str | None:
+    """Госномер из поля plate ленты или из строки vehicle («Урал NEXT А001АА» / «А001АА66»)."""
+    if plate and plate.strip():
+        return plates.from_name(plate) or plates.normalize(plate)
+    if not name:
+        return None
+    return plates.from_name(name) or plates.from_name(f"ТС {name}")
+
+
+def match_vehicle(
+    name: str, vehicles: list[Vehicle], *, plate: str | None = None,
+) -> Vehicle | None:
+    """Машина парка схемы для метки из ленты: точное имя → госномер → вхождение имени.
+
+    [plate] — отдельное поле ленты, если есть; иначе номер ищем в [name].
+    Неоднозначный match — None (лучше пропустить, чем повесить на чужую машину).
+    """
+    label = (name or "").strip()
+    if not label and not (plate or "").strip():
+        return None
+    if label:
+        exact = [v for v in vehicles if v.name == label]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            return None
+
+    feed_plate = _feed_plate(label, plate)
+    if feed_plate:
+        by_plate = [v for v in vehicles if feed_plate in _vehicle_plates(v)]
+        if len(by_plate) == 1:
+            return by_plate[0]
+        if len(by_plate) > 1:
+            field = [v for v in by_plate if v.plate and plates.normalize(v.plate) == feed_plate]
+            return field[0] if len(field) == 1 else None
+
+    if not label:
+        return None
+    norm = " ".join(label.lower().split())
+    soft = [v for v in vehicles if norm and norm in " ".join(v.name.lower().split())]
+    return soft[0] if len(soft) == 1 else None
 
 
 def to_anomaly(event: dict, vehicle: Vehicle, utc_offset_minutes: int) -> tuple[Anomaly, datetime, datetime] | None:

@@ -39,10 +39,12 @@ HOW_TO_CONNECT = (
 HELP = (
     "<b>Что я умею</b>\n"
     "/problems — события, которые ждут решения\n"
+    "/archive — закрыть старые открытые события (старше 7 дней)\n"
     "/park — машины и где есть неразобранное\n"
     "/report — доклад за сутки, /week — сводка за прошлую неделю\n"
     "/export — выгрузить события в Excel\n"
     "/settings — что и по каким машинам присылать, когда доклад\n"
+    "/schema — переключить схему автопарка AutoGRAPH\n"
     "/new — начать разговор заново\n"
     "/identity — код персональной привязки, /identity_status — проверить профиль\n"
     "/forget_identity — отключить личный профиль Telegram\n\n"
@@ -98,17 +100,19 @@ def _number(v: float) -> str:
 
 
 def card(a: dict, offset: int, previous: list[str] | None = None, now_utc: datetime | None = None,
-         show: dict | None = None, repeats: int = 0, check: str | None = None) -> str:
+         show: dict | None = None, repeats: int = 0, check: str | None = None,
+         schema_name: str | None = None) -> str:
     """Карточка события (макет 3): важность и машина, что и когда, затем по настройкам чата [show] (card стенда) —
     описание, параметр и значение, «Петрович помнит», повторная проверка [check], источник. С решением — коротко:
-    решение, машина и событие, кто отметил."""
+    решение, машина и событие, кто отметил. [schema_name] — при общем показе схем."""
     show = show or {}
     today = local_now(offset, now_utc).date()
+    schema = f"«{h(schema_name)}» · " if schema_name else ""
     if a.get("resolution"):
         head, _, tail = decision(a, offset, who=show.get("resolvedBy", True)).partition("\n")
         what = a["title"][:1].lower() + a["title"][1:]
-        return "\n".join([head, f"{h(a['vehicleName'])}, {h(what)} {when(a['eventTime'], today)}.", tail])
-    lines = [f"<b>{h(SEVERITY.get(a['severity'], a['severity']))} · {h(a['vehicleName'])}</b>",
+        return "\n".join([head, f"{schema}{h(a['vehicleName'])}, {h(what)} {when(a['eventTime'], today)}.", tail])
+    lines = [f"<b>{schema}{h(SEVERITY.get(a['severity'], a['severity']))} · {h(a['vehicleName'])}</b>",
              f"{h(a['title'])} {when(a['eventTime'], today)}."]
     if show.get("description", True) and a.get("description"):
         lines.append(h(_sentence(a["description"])))
@@ -143,6 +147,46 @@ def recheck(series: Series | None, rpm: Series | None, start: datetime) -> str:
 
 def daily_analytics_note(r: dict) -> str:
     return "Предиктивная проверка недоступна — выводы только по правилам." if r.get("analyticsUnavailable") else ""
+
+
+def _fleet_counts(r: dict) -> tuple[int | None, int | None, int | None]:
+    return r.get("fleetOnline"), r.get("fleetIdle"), r.get("fleetOffline")
+
+
+def coverage_note(r: dict) -> str:
+    """Почему пустой доклад — не «спокойно», если лента/телеметрия не дают картины."""
+    feed = r.get("feedSource")
+    n = r.get("vehicles") or 0
+    online, idle, offline = _fleet_counts(r)
+    if feed == "unavailable":
+        return "ленту сейчас не разобрать (нет данных от проверки) — проблем могло не быть видно"
+    if r.get("lastScanAt") is None:
+        return "стенд ещё не проверял парк — замечания могли не попасть в доклад"
+    if offline is not None and n > 0 and offline >= n:
+        return "свежих данных с машин нет — замечания могли не попасть в доклад"
+    if online is not None and idle is not None and offline is not None and n > 0 and online == 0:
+        standing = idle + offline
+        if standing >= n and idle > 0:
+            return "машины на связи, но не двигались; по правилам событий не найдено"
+    return ""
+
+
+def fleet_footer(r: dict) -> str:
+    """Короткая строка про связь/простой, если срез активности есть."""
+    n = r.get("vehicles") or 0
+    online, idle, offline = _fleet_counts(r)
+    if online is None or idle is None or offline is None or n <= 0:
+        return ""
+    parts = []
+    if offline:
+        parts.append(f"без связи {offline}")
+    if idle and online == 0:
+        parts.append(f"не двигались {idle}")
+    elif idle and offline:
+        parts.append(f"стоят {idle}")
+    if not parts:
+        return ""
+    return "Сейчас: " + ", ".join(parts) + f" из {n}."
 
 
 def decision(a: dict, offset: int, who: bool = True) -> str:
@@ -197,7 +241,21 @@ def problems(total: int, shown: int, lists: dict | None = None) -> str:
     text = f"<b>Ждут решения: {total}</b>\nНажмите на событие, чтобы открыть карточку."
     if total > shown:
         text += f"\nЗдесь {shown}, остальные — в приложении «Петрович»."
+    text += "\nСтарые можно сразу закрыть — «В архив старше 7 дней»."
     return f"{text}\n{note}" if note else text
+
+
+def archive_confirm(days: int = 7) -> str:
+    return (f"Закрыть все открытые события старше {days} "
+            f"{plural(days, 'дня', 'дней', 'дней')}? Они уйдут во вкладку «Закрыты» в приложении.")
+
+
+def archive_done(closed: int, days: int = 7) -> str:
+    age = f"{days} {plural(days, 'дня', 'дней', 'дней')}"
+    if closed == 0:
+        return f"Открытых событий старше {age} нет — архивировать нечего."
+    return (f"В архив закрыто: {closed} "
+            f"{plural(closed, 'событие', 'события', 'событий')} (старше {age}).")
 
 
 def pair_code(code: str, minutes: int) -> str:
@@ -219,6 +277,7 @@ def greeting(me: dict) -> str:
         lines.append(h(me["vehiclesError"]))
     else:
         lines.append(f"Машин: {n}. Присылаю важные события — что именно и по каким машинам, можно выбрать в /settings.")
+    lines.append("Другую схему автопарка — /schema или в /settings.")
     lines += ["", f"Спросите текстом, например: «{WHATS_WRONG}»", "Команды — в меню внизу."]
     return "\n".join(lines)
 
@@ -292,11 +351,31 @@ def settings(me: dict) -> str:
         f"Часовой пояс: {utc_offset(me['utcOffsetMinutes'])} (как в приложении)",
         f"Доклад: {daily_label(sub)}, {days_label(sub)}",
         f"Недельная сводка: {weekly_label(sub)}",
-        f"Схема: «{h(me['schemaName'])}», {h(me['userName'])}",
+        f"Схема: «{h(me['schemaName'])}», {h(me['userName'])} — сменить: /schema",
+        f"Общий показ схем: {'вкл' if (me.get('subscription') or {}).get('combineSchemas') else 'выкл'}",
         "",
         "Те же настройки — в приложении: Настройки → Telegram. Там же повторы, списки и вид карточки.",
     ]
     return "\n".join(lines)
+
+
+def schema_picker(data: dict) -> str:
+    """Список схем для переключения активной."""
+    current = data.get("currentSchemaId")
+    names = {s["id"]: s["name"] for s in data.get("schemas") or []}
+    current_name = names.get(current, current or "—")
+    lines = [
+        "<b>Схема автопарка</b>",
+        f"Сейчас: «{h(current_name)}».",
+        "Выберите другую схему того же логина AutoGRAPH — лента и доклад переключатся на неё.",
+    ]
+    if len(names) <= 1:
+        lines.append("Других схем у этого логина нет. Подключить другую можно в приложении, если дилер выдал доступ.")
+    return "\n".join(lines)
+
+
+def schema_switched(schema_name: str) -> str:
+    return f"Активная схема: «{h(schema_name)}». События и доклад — по ней."
 
 
 # Обороты, выше которых двигатель считается работающим (как engine_running в правилах стенда — от 500 об/мин).
@@ -329,16 +408,37 @@ def _event_time(local_iso: str, today: date) -> str:
     return f"{t:%H:%M}" if t.date() == today else f"{t:%d.%m} в {t:%H:%M}"
 
 
+def _day_span(frm: date, to: date) -> str:
+    """«15–16 сентября» или «30 сентября – 1 октября»."""
+    if frm == to:
+        return day_month(frm)
+    if frm.month == to.month and frm.year == to.year:
+        return f"{frm.day}–{day_month(to)}"
+    return f"{day_month(frm)} – {day_month(to)}"
+
+
 def daily_report(r: dict, offset: int, now_utc: datetime | None = None) -> str:
     """Утренний доклад (макет 7): сколько событий за сутки, по типам, по каждому — машина и время."""
     now = local_now(offset, now_utc)
     since = datetime.fromisoformat(r["since"])
     head = "Доброе утро! Доклад за сутки" if now.hour < 12 else "Доклад за сутки"
+    head = f"{head} · {_day_span(since.date(), now.date())}"
+    schema = r.get("schemaName")
+    if schema:
+        head = f"{head} · «{h(schema)}»"
     n, total = r["vehicles"], r["total"]
-    where = f"С {since:%H:%M} {day_month(since.date())} по {n} {plural(n, 'машине', 'машинам', 'машинам')}"
+    # Явный интервал с датами с обеих сторон (не только «с … по N машинам»).
+    where = (f"С {since:%H:%M} {day_month(since.date())} до {now:%H:%M} {day_month(now.date())} "
+             f"по {n} {plural(n, 'машине', 'машинам', 'машинам')}")
     if total == 0:
+        blind = coverage_note(r)
+        empty = f"{where} событий не найдено — {blind}." if blind else \
+            f"{where} событий не найдено — всё спокойно."
+        lines = [f"<b>{head}</b>", empty]
         note = daily_analytics_note(r)
-        return f"<b>{head}</b>\n{where} событий не найдено — всё спокойно." + (f"\n{note}" if note else "")
+        if note:
+            lines.append(note)
+        return "\n".join(lines)
     found = f"{where} найдено {total} {plural(total, 'событие', 'события', 'событий')}"
     critical = r["critical"]
     if critical == total:
@@ -356,6 +456,9 @@ def daily_report(r: dict, offset: int, now_utc: datetime | None = None) -> str:
             lines.append(f"• {h(e['vehicleName'])}, {_event_time(e['eventTime'], now.date())}{mark}")
         if g["count"] > len(g["items"]):
             lines.append(f"• и ещё {g['count'] - len(g['items'])}")
+    footer = fleet_footer(r)
+    if footer:
+        lines += ["", footer]
     note = daily_analytics_note(r)
     if note:
         lines += ["", note]
@@ -364,16 +467,25 @@ def daily_report(r: dict, offset: int, now_utc: datetime | None = None) -> str:
 
 def _week(r: dict) -> str:
     a, b = date.fromisoformat(r["weekFrom"]), date.fromisoformat(r["weekTo"])
-    return f"{a.day}–{day_month(b)}" if a.month == b.month else f"{day_month(a)} – {day_month(b)}"
+    return _day_span(a, b)
 
 
 def weekly_report(r: dict) -> str:
     """Недельная сводка (макет 8): события против прошлой недели, частые типы, решения, машины."""
     total = r["total"]
-    lines = [f"<b>Сводка за неделю {_week(r)}</b>",
-             f"Событий: {total} (на прошлой неделе {r['previousTotal']})."]
+    week = _week(r)
+    title = f"Сводка за неделю · {week}"
+    schema = r.get("schemaName")
+    if schema:
+        title = f"{title} · «{h(schema)}»"
+    lines = [f"<b>{title}</b>",
+             f"Период: {week}. Событий: {total} (на прошлой неделе {r['previousTotal']})."]
     if total == 0:
-        lines.append("Неделя прошла спокойно.")
+        blind = coverage_note(r)
+        lines.append(f"За неделю в ленте событий нет — {blind}." if blind else "Неделя прошла спокойно.")
+        footer = fleet_footer(r)
+        if footer:
+            lines += ["", footer]
         return "\n".join(lines)
     lines.append(", ".join(f"{h(k['name'])} — {k['count']}" for k in r["kinds"]).capitalize() + ".")
     decided = r["confirmed"] + r["falseAlarms"]
@@ -387,7 +499,10 @@ def weekly_report(r: dict) -> str:
         lines += [f"{i}. {h(v['name'])} — {v['count']}, {h((v.get('detail') or '').lower())}."
                   for i, v in enumerate(r["topVehicles"], 1)]
     q, n = r["quietVehicles"], r["vehicles"]
-    lines += ["", f"Без событий: {q} {plural(q, 'машина', 'машины', 'машин')} из {n}."]
+    lines += ["", f"Без событий в ленте: {q} {plural(q, 'машина', 'машины', 'машин')} из {n}."]
+    footer = fleet_footer(r)
+    if footer:
+        lines.append(footer)
     return "\n".join(lines)
 
 
