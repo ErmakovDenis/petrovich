@@ -11,7 +11,7 @@ from typing import Any
 from ..config import Settings
 from ..memory.resolver import VehicleResolver
 from ..schemas.contract import Severity
-from ..schemas.store import feed_list_filters
+from ..schemas.store import Resolution, feed_list_filters
 from ..store.repository import STATUSES, AnomalyFilter, AnomalyRepository, Record, to_utc
 from ..telemetry.service import TelemetryService
 from .fleet_tools import _TIME, period_args
@@ -111,9 +111,45 @@ def build_store_tools(settings: Settings, service: TelemetryService, store: Anom
             "decisions": [
                 {"status": _RESOLUTION.get(d.resolution.value if d.resolution else None),
                  "falseAlarmReason": d.reason, "by": d.user_name, "at": _local(d.decided_at, ctx),
-                 "origin": "перенесено с устройства" if d.origin == "import" else "приложение"}
+                 "origin": ("перенесено с устройства" if d.origin == "import" else
+                            "архив" if d.origin == "archive" else "приложение")}
                 for d in history
             ],
+        }
+
+    async def archive_anomalies(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        """Массово закрыть открытые события старше N суток — только по явной просьбе пользователя."""
+        days_raw = args.get("older_than_days", 7)
+        try:
+            days = int(days_raw)
+        except (TypeError, ValueError) as e:
+            raise ValueError("older_than_days: целое число суток") from e
+        if days < 1 or days > 365:
+            raise ValueError("older_than_days: от 1 до 365")
+        now_local = datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=ctx.utc_offset_minutes)
+        before = (now_local - timedelta(days=days)).replace(second=0, microsecond=0)
+        visible = [v.id for v in await resolver.vehicles(ctx)]
+        vehicle = str(args.get("vehicle_id") or "").strip()
+        if vehicle:
+            scoped = [await resolver.resolve(ctx, vehicle)]
+        else:
+            scoped = visible
+        closed = await store.archive_open(
+            ctx.schema_id,
+            before_utc=to_utc(before, ctx.utc_offset_minutes),
+            vehicle_ids=scoped,
+            resolution=Resolution.CONFIRMED,
+            reason=None,
+            user_name=ctx.user_name,
+        )
+        return {
+            "closed": closed,
+            "olderThanDays": days,
+            "before": before.strftime(_TIME),
+            "message": (
+                f"Закрыто {closed} открытых событий старше {days} сут." if closed
+                else f"Открытых событий старше {days} сут. не было."
+            ),
         }
 
     return [
@@ -150,5 +186,28 @@ def build_store_tools(settings: Settings, service: TelemetryService, store: Anom
                 "required": ["id"],
             },
             handler=get_anomaly,
+        ),
+        Tool(
+            name="archive_anomalies",
+            description="Массово закрыть открытые (ещё не разобранные) события старше N суток — они уходят во "
+            "вкладку «Закрыты» / архив. Вызывай только по явной просьбе пользователя («закрой старые», "
+            "«в архив старше недели»). По умолчанию older_than_days=7. Не используй для одного события — "
+            "для него нет отдельного tool закрытия из чата приложения; в Telegram решение принимают кнопками.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "older_than_days": {
+                        "type": "integer",
+                        "description": "Сколько суток назад считать событие старым (1..365), по умолчанию 7",
+                    },
+                    "vehicle_id": {
+                        "type": "string",
+                        "description": "ID, имя, номер или прозвище машины — только её события (необязательно)",
+                    },
+                },
+            },
+            handler=archive_anomalies,
+            mutates=True,
+            log_arguments=False,
         ),
     ]

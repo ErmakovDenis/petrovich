@@ -199,11 +199,37 @@ def build_fleet_tools(settings: Settings, service: TelemetryService, checks: Ano
         result = await checks.check(ctx.session, ctx.schema_id, vehicle_id, from_, to, ctx.utc_offset_minutes)
         return check_summary(result, settings.tool_max_anomalies)
 
+    async def get_vehicle_location(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+        vehicle_id = str(args.get("vehicle_id") or "").strip()
+        if not vehicle_id:
+            raise ValueError("не указан vehicle_id")
+        resolved = await resolver.resolve(ctx, vehicle_id)
+        fleet = await service.online_info(
+            ctx.session, ctx.schema_id, ctx.utc_offset_minutes, [resolved],
+        )
+        info = fleet.vehicles[0] if fleet.vehicles else None
+        if info is None:
+            return {"vehicleId": resolved, "known": False}
+        pos = info.position
+        return {
+            "vehicleId": info.id,
+            "name": info.name,
+            "known": pos is not None,
+            "lat": pos.lat if pos else None,
+            "lng": pos.lng if pos else None,
+            "at": info.at.isoformat(timespec="minutes") if info.at else None,
+            "state": info.state.value if info.state else None,
+            "speedKmh": info.speed_kmh,
+            "course": info.course,
+            "address": info.address,
+        }
+
     max_hours = settings.telemetry_max_period_hours
     period = {
         "from": {"type": "string", "description": "Начало периода, местное время (необязательно)"},
         "to": {"type": "string", "description": "Конец периода, местное время (необязательно)"},
     }
+    vehicle_ref = {"type": "string", "description": "ID, точное имя, номер или личное прозвище машины; неоднозначную ссылку уточни"}
     return [
         Tool(
             name="list_vehicles",
@@ -230,10 +256,23 @@ def build_fleet_tools(settings: Settings, service: TelemetryService, checks: Ano
             f"По умолчанию — последние 24 часа; период не длиннее {max_hours} ч.",
             parameters={
                 "type": "object",
-                "properties": {"vehicle_id": {"type": "string", "description": "ID, точное имя, номер или личное прозвище машины; неоднозначную ссылку уточни"}, **period},
+                "properties": {"vehicle_id": vehicle_ref, **period},
                 "required": ["vehicle_id"],
             },
             handler=get_vehicle_summary,
+            log_arguments=False,
+        ),
+        Tool(
+            name="get_vehicle_location",
+            description="Последнее известное местоположение машины из AutoGRAPH GetOnlineInfo: lat/lng, адрес "
+            "(если есть), скорость, состояние PARK/MOVE/FLIGHT, время координат (местное). known=false — координат "
+            "нет. Для вопросов «где машина», «на каком адресе», «координаты».",
+            parameters={
+                "type": "object",
+                "properties": {"vehicle_id": vehicle_ref},
+                "required": ["vehicle_id"],
+            },
+            handler=get_vehicle_location,
             log_arguments=False,
         ),
         Tool(
@@ -247,7 +286,7 @@ def build_fleet_tools(settings: Settings, service: TelemetryService, checks: Ano
             f"по умолчанию последние 24 часа; период не длиннее {max_hours} ч.",
             parameters={
                 "type": "object",
-                "properties": {"vehicle_id": {"type": "string", "description": "ID, точное имя, номер или личное прозвище машины; неоднозначную ссылку уточни"}, **period},
+                "properties": {"vehicle_id": vehicle_ref, **period},
                 "required": ["vehicle_id"],
             },
             handler=check_vehicle,

@@ -27,6 +27,17 @@ struct SettingsView: View {
 
                 SectionLabel(text: "Доклад")
                 SurfaceCard {
+                    SettingsSwitchRow(
+                        title: "Общая сводка по схемам",
+                        subtitle: "Дом, доклад и Telegram — по всем схемам логина. Уведомления всё равно по каждой схеме отдельно.",
+                        isOn: Binding(
+                            get: { settings.combineSchemas },
+                            set: { newValue in
+                                settings.combineSchemas = newValue
+                                Task { await fleet.syncCombineSchemas(enabled: newValue) }
+                            }
+                        )
+                    )
                     DatePicker(
                         "Время",
                         selection: Binding(

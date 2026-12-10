@@ -2,6 +2,7 @@ package ru.petrovich.telemetry.ui.chat
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -46,8 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
@@ -305,6 +313,12 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val c = Petrovich.colors
     val appContext = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    fun hideKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
     val voiceInput = rememberVoiceInput(
         onResult = { input = it },
         onUnavailable = { Toast.makeText(appContext, "Голосовой ввод недоступен на этом устройстве", Toast.LENGTH_SHORT).show() },
@@ -319,6 +333,11 @@ fun ChatScreen(
             }.getOrNull()
         }
         vm.bindVehicle(vehicle?.shortLabel)
+    }
+
+    // Скролл ленты — привычный жест спрятать клавиатуру (как в мессенджерах).
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) hideKeyboard()
     }
 
     LaunchedEffect(state.messages.size, state.agentTyping) {
@@ -352,7 +371,11 @@ fun ChatScreen(
         Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    // Тап по ленте (не по кнопкам внутри пузырей) снимает фокус с поля ввода.
+                    .pointerInput(Unit) { detectTapGestures(onTap = { hideKeyboard() }) },
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -396,7 +419,12 @@ fun ChatScreen(
                         vehicle != null -> vehicleSuggestions
                         else -> suggestions
                     },
-                ) { s -> PChip(s, selected = false, onClick = { vm.send(s, anomalyId) }) }
+                ) { s ->
+                    PChip(s, selected = false, onClick = {
+                        hideKeyboard()
+                        vm.send(s, anomalyId)
+                    })
+                }
             }
             Row(
                 Modifier.fillMaxWidth().background(c.surface).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
@@ -410,6 +438,12 @@ fun ChatScreen(
                     placeholder = { Text("Спросите Петровича") },
                     maxLines = 4,
                     shape = RoundedCornerShape(22.dp),
+                    // Done на клавиатуре — свернуть (Enter в многострочном всё ещё перенос, где его даёт IME).
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { hideKeyboard() }),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = c.bg, unfocusedContainerColor = c.bg,
                         focusedBorderColor = c.accent, unfocusedBorderColor = c.line,
@@ -418,7 +452,15 @@ fun ChatScreen(
                 // При вводе текста микрофон меняется на «Отправить» — одна кнопка, а не две (3.11).
                 val canSend = input.isNotBlank() && !state.agentTyping
                 FilledIconButton(
-                    onClick = { if (canSend) { vm.send(input, anomalyId); input = "" } else voiceInput() },
+                    onClick = {
+                        if (canSend) {
+                            vm.send(input, anomalyId)
+                            input = ""
+                        } else {
+                            hideKeyboard()
+                            voiceInput()
+                        }
+                    },
                     enabled = !state.agentTyping,
                     modifier = Modifier.size(48.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(

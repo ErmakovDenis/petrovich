@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocalShipping
@@ -30,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -189,12 +191,16 @@ private fun MainNavigation(telemetryVm: TelemetryViewModel, requestedTab: String
     }
 
     val openConnection = { push(CONNECTION) }
+    // Клавиатура открыта — прячем таббар, иначе imePadding чата + высота NavigationBar дают щель над IME.
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val showBottomBar =
+        !imeVisible && (route == HOME || route == PARK || route == PROBLEMS || route == SETTINGS || route == CHAT)
     Scaffold(
         // Отступы сверху обрабатывают TopAppBar и шапки экранов.
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = Petrovich.colors.bg,
         bottomBar = {
-            if (route == HOME || route == PARK || route == PROBLEMS || route == SETTINGS || route == CHAT) {
+            if (showBottomBar) {
                 NavigationBar(containerColor = Petrovich.colors.surface) {
                     Tab.entries.forEach { tab ->
                         NavigationBarItem(
@@ -202,7 +208,12 @@ private fun MainNavigation(telemetryVm: TelemetryViewModel, requestedTab: String
                             onClick = { openTab(if (tab == Tab.CHAT) "chat" else tab.route) },
                             icon = {
                                 if (tab == Tab.PROBLEMS && pending > 0) {
-                                    BadgedBox(badge = { Badge(containerColor = Petrovich.colors.high) { Text(if (pending > 99) "99+" else "$pending") } }) {
+                                    BadgedBox(badge = {
+                                        Badge(
+                                            containerColor = Petrovich.colors.high,
+                                            contentColor = Petrovich.colors.onHigh,
+                                        ) { Text(if (pending > 99) "99+" else "$pending") }
+                                    }) {
                                         Icon(tab.icon, null)
                                     }
                                 } else Icon(tab.icon, null)

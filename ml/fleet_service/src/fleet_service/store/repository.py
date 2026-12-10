@@ -490,6 +490,70 @@ class AnomalyRepository:
 
         return await self.run(work, write=True)
 
+    async def archive_open(
+        self,
+        schema_id: str,
+        *,
+        before_utc: datetime,
+        vehicle_ids: Collection[str] | None,
+        resolution: Resolution,
+        reason: str | None,
+        user_name: str | None,
+        origin: str = "archive",
+        at: int | None = None,
+        limit: int = 5000,
+    ) -> int:
+        """Закрыть открытые события со start_utc < before_utc (вкладка «Закрыты» / архив). Возвращает число записей."""
+        at = at or now_ms()
+        if resolution is not Resolution.FALSE_ALARM:
+            reason = None
+        elif not (reason and reason.strip()):
+            reason = "Архив"
+
+        def work(conn: Connection) -> int:
+            conditions = [
+                A.c.schema_id == schema_id,
+                A.c.resolution.is_(None),
+                A.c.start_utc < before_utc,
+            ]
+            if vehicle_ids is not None:
+                ids_list = list(vehicle_ids)
+                if not ids_list:
+                    return 0
+                conditions.append(A.c.vehicle_id.in_(ids_list))
+            rows = conn.execute(
+                select(A.c.id).where(and_(*conditions)).order_by(A.c.start_utc).limit(limit)
+            ).all()
+            ids = [r.id for r in rows]
+            if not ids:
+                return 0
+            conn.execute(
+                update(A).where(A.c.schema_id == schema_id, A.c.id.in_(ids)).values(
+                    resolution=resolution.value,
+                    false_alarm_reason=reason,
+                    resolved_by=user_name,
+                    resolved_at=at,
+                )
+            )
+            conn.execute(
+                insert(D),
+                [
+                    {
+                        "schema_id": schema_id,
+                        "anomaly_id": anomaly_id,
+                        "resolution": resolution.value,
+                        "reason": reason,
+                        "user_name": user_name,
+                        "decided_at": at,
+                        "origin": origin,
+                    }
+                    for anomaly_id in ids
+                ],
+            )
+            return len(ids)
+
+        return await self.run(work, write=True)
+
     # --- срок хранения ---
 
     async def purge(self, now_utc: datetime) -> int:

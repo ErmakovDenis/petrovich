@@ -257,8 +257,8 @@ private fun AskPill(onClick: () -> Unit) {
 }
 
 /**
- * Цветная плашка статуса белым текстом, крупнее приветствия; главная проблема — белой
- * карточкой сразу под статусом с кнопкой «Разобрать».
+ * Цветная плашка статуса; главная проблема — карточкой [surface] сразу под статусом с кнопкой «Разобрать».
+ * Текст на заливке — [onHigh]/[onMed]/[onOk]: в тёмной теме заливки яркие, белый на них не читается.
  */
 @Composable
 private fun StatusBanner(
@@ -275,7 +275,12 @@ private fun StatusBanner(
         BriefTone.GREEN -> c.ok
         BriefTone.NEUTRAL -> c.surface2
     }
-    val on = if (data.tone == BriefTone.NEUTRAL) c.ink else Color.White
+    val on = when (data.tone) {
+        BriefTone.RED -> c.onHigh
+        BriefTone.YELLOW -> c.onMed
+        BriefTone.GREEN -> c.onOk
+        BriefTone.NEUTRAL -> c.ink
+    }
     val main = data.pending.firstOrNull()
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(bg).padding(16.dp),
@@ -311,8 +316,9 @@ private fun StatusBanner(
             style = MaterialTheme.typography.bodyMedium, color = on.copy(alpha = .85f),
         )
         if (main != null) {
+            // surface темы, не Color.White: иначе в dark ink/muted светлые и текст пропадает.
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(12.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.surface).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
@@ -362,7 +368,7 @@ private fun NotificationBell(count: Int, onClick: () -> Unit) {
             Box(
                 Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-3).dp).size(16.dp).clip(CircleShape).background(c.high),
                 contentAlignment = Alignment.Center,
-            ) { Text(if (count > 9) "9+" else "$count", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
+            ) { Text(if (count > 9) "9+" else "$count", color = c.onHigh, fontSize = 9.sp, fontWeight = FontWeight.Bold) }
         }
     }
 }

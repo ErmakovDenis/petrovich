@@ -27,6 +27,7 @@ struct ChatView: View {
     @State private var lastUserText: String?
     @State private var sharePDF = false
     @State private var sharePDFURL: URL?
+    @FocusState private var inputFocused: Bool
     @StateObject private var voice = VoiceInputController()
 
     private var useDurable: Bool {
@@ -131,7 +132,11 @@ struct ChatView: View {
                     }
                     .padding(16)
                     .petrovichTabScrollInset()
+                    // Тап по пустому месту ленты — свернуть клавиатуру (кнопки/ссылки выше перехватывают жест сами).
+                    .contentShape(Rectangle())
+                    .onTapGesture { inputFocused = false }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: messages.count) { _, _ in
                     if let last = messages.last {
                         withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
@@ -148,6 +153,7 @@ struct ChatView: View {
                 HStack(spacing: 6) {
                     ForEach(suggestions, id: \.self) { s in
                         PChip(title: s, selected: false) {
+                            inputFocused = false
                             draft = s
                             Task { await send() }
                         }
@@ -160,12 +166,14 @@ struct ChatView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Спросить Петровича", text: $draft, axis: .vertical)
                     .lineLimit(1...4)
+                    .focused($inputFocused)
                     .padding(12)
                     .background(c.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
+                        inputFocused = false
                         Task { await toggleVoice() }
                     } label: {
                         Image(systemName: voice.isListening ? "stop.circle.fill" : "mic.circle.fill")
@@ -202,6 +210,10 @@ struct ChatView: View {
             }
         }
         .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Готово") { inputFocused = false }
+            }
             if useDurable {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {

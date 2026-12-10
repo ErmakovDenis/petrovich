@@ -2,6 +2,7 @@ import SwiftUI
 
 struct OnboardingView: View {
     @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var fleet: FleetRepository
     @EnvironmentObject private var push: PushRegistration
     @Environment(\.petrovichColors) private var c
 
@@ -187,7 +188,17 @@ struct OnboardingView: View {
             }
 
             if !schemas.isEmpty {
-                SectionLabel(text: "Схема")
+                SectionLabel(text: "Схема автопарка")
+                Text("Выберите схему AutoGRAPH, с которой начнёте работу.")
+                    .font(.subheadline)
+                    .foregroundStyle(c.muted)
+                Text("Другие схемы автопарков можно выбрать позже в Настройки → Подключение.")
+                    .font(.caption)
+                    .foregroundStyle(c.muted)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(c.surface2)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 ForEach(schemas) { schema in
                     Button {
                         selectedSchema = schema
@@ -199,6 +210,21 @@ struct OnboardingView: View {
                             Spacer()
                         }
                         .padding(.vertical, 6)
+                    }
+                }
+                if schemas.count > 1 {
+                    SurfaceCard {
+                        SettingsSwitchRow(
+                            title: "Общий доклад по схемам",
+                            subtitle: "Дом, доклад и Telegram — по всем схемам логина. Уведомления всё равно по каждой схеме отдельно.",
+                            isOn: Binding(
+                                get: { settings.combineSchemas },
+                                set: { newValue in
+                                    settings.combineSchemas = newValue
+                                    Task { await fleet.syncCombineSchemas(enabled: newValue) }
+                                }
+                            )
+                        )
                     }
                 }
                 PrimaryButton(title: "Продолжить", enabled: selectedSchema != nil) {

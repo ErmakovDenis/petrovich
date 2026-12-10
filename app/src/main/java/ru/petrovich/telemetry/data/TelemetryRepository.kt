@@ -14,9 +14,15 @@ interface TelemetryRepository {
     suspend fun fleetActivity(lookbackHours: Int = 2): FleetActivityResponse? = null
 
     /**
+     * Последнее местоположение машин со стенда (`GET /v1/fleet/online` → AutoGRAPH GetOnlineInfo).
+     * null — источник не умеет (прямой AutoGRAPH / демо).
+     */
+    suspend fun onlineInfo(vehicleIds: List<String>? = null): FleetOnlineResponse? = null
+
+    /**
      * Маршрут и геозона машины за день — для схематичной карты (3.14). По умолчанию — null:
      * источник не знает местоположение. Переопределяет только [DemoTelemetryRepository];
-     * настоящий АвтоГРАФ координат не отдаёт (см. комментарий у [VehicleRoute]).
+     * трек за день у AutoGRAPH по-прежнему не берём — только точка GetOnlineInfo через [onlineInfo].
      */
     suspend fun route(vehicle: Vehicle, day: LocalDate): VehicleRoute? = null
 }
@@ -45,6 +51,9 @@ class SwitchingTelemetryRepository(
 
     override suspend fun fleetActivity(lookbackHours: Int): FleetActivityResponse? =
         current().fleetActivity(lookbackHours)
+
+    override suspend fun onlineInfo(vehicleIds: List<String>?): FleetOnlineResponse? =
+        current().onlineInfo(vehicleIds)
 
     override suspend fun route(vehicle: Vehicle, day: LocalDate) = current().route(vehicle, day)
 }

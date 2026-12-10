@@ -189,14 +189,14 @@ ai_feed_state = Table(
     Column("updated_at", BigInteger, nullable=False),
 )
 
-# Доступ стенда к AutoGRAPH для фоновой проверки: одна запись на установку приложения (устройство).
+# Доступ стенда к AutoGRAPH для фоновой проверки: запись на (устройство, схема) — скан по всем схемам логина.
 # Токен и пароль — только шифротекстом (background/crypto.py), пароль — только с согласия пользователя.
 background_access = Table(
     "background_access",
     metadata,
-    # Случайный id установки приложения: им же доступ отзывается.
+    # Случайный id установки приложения: им же доступ отзывается по всем схемам устройства.
     Column("device_id", String(64), primary_key=True),
-    Column("schema_id", String(64), nullable=False),
+    Column("schema_id", String(64), primary_key=True),
     # Логин AutoGRAPH из X-User-Name; для доступа по паролю проверен входом в AutoGRAPH.
     Column("user_name", String(200)),
     # Смещение пояса пользователя: с ним стенд входит по паролю и задаёт периоды проверки.

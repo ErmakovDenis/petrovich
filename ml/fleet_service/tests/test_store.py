@@ -241,6 +241,52 @@ def test_resolve_records_who_and_when_and_history(make_client):
         ("FALSE_ALARM", "Петров"), ("CONFIRMED", "Иванов"), (None, None), ("CONFIRMED", None), (None, None)]
 
 
+def test_archive_closes_old_open_anomalies(make_client):
+    """POST /v1/anomalies/archive: открытые старше before → CONFIRMED; уже разобранные и более новые не трогаем."""
+    with make_client() as client:
+        scan(client, "2026-09-16T06:00:00", "2026-09-16T12:00:00")
+        open_before = listing(client, status="open")["total"]
+        assert open_before >= 3
+        resolve(client, DRAIN_0630, "FALSE_ALARM", "Оставить", user="Петров")
+        r = client.post(
+            "/v1/anomalies/archive",
+            headers={**AUTH, "X-User-Name": quote("Архиватор")},
+            json={"before": "2026-09-16T09:00:00", "utcOffsetMinutes": OFFSET, "resolution": "CONFIRMED"},
+        )
+        assert r.status_code == 200, r.text
+        closed = r.json()["closed"]
+        assert closed >= 1
+        # 06:30 уже FALSE_ALARM — не в архиве; события с 09:30+ остаются open.
+        items = {a["id"]: a for a in listing(client, limit=100)["items"]}
+        assert items[DRAIN_0630]["resolution"] == "FALSE_ALARM"
+        archived = [a for a in items.values() if a["resolution"] == "CONFIRMED"]
+        assert len(archived) == closed
+        assert all(a["resolvedBy"] == "Архиватор" for a in archived)
+        assert all(a["eventTime"] < "2026-09-16T09:00" for a in archived)
+        still_open = listing(client, status="open")
+        assert all(a["eventTime"] >= "2026-09-16T09:00" for a in still_open["items"])
+        # Повтор — нечего закрывать в том же окне.
+        again = client.post(
+            "/v1/anomalies/archive",
+            headers=AUTH,
+            json={"before": "2026-09-16T09:00:00", "utcOffsetMinutes": OFFSET},
+        )
+        assert again.status_code == 200 and again.json()["closed"] == 0
+
+
+def test_archive_anomalies_tool(make_client):
+    from fleet_service.agent.tools import ToolContext
+
+    with make_client() as client:
+        scan(client, "2026-09-16T06:00:00", "2026-09-16T12:00:00")
+        # older_than_days относительно «сейчас» — Sep 2026 давно в прошлом относительно даты стенда теста.
+        registry = client.app.state.agent._tools
+        ctx = ToolContext("valid-token", SCHEMA_ID, OFFSET)
+        out = json.loads(asyncio.run(registry.execute("archive_anomalies", '{"older_than_days": 1}', ctx)))
+    assert out["closed"] >= 1 and out["olderThanDays"] == 1
+    assert "Закрыто" in out["message"]
+
+
 def test_list_filters_and_limit(make_client):
     with make_client(test_settings(anomalies_max_limit=3)) as client:
         scan(client, "2026-09-16T00:00:00", "2026-09-16T12:00:00", vehicles=None)

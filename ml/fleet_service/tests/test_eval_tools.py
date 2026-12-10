@@ -16,7 +16,8 @@ def test_cases_are_valid():
     cases = load_cases()
     assert 20 <= len(cases) <= 30
     assert len({c["id"] for c in cases}) == len(cases)
-    tools = {"list_vehicles", "get_vehicle_summary", "check_vehicle", "list_anomalies", "get_anomaly", None}
+    tools = {"list_vehicles", "get_vehicle_summary", "get_vehicle_location", "check_vehicle",
+             "list_anomalies", "get_anomaly", "archive_anomalies", None}
     for c in cases:
         expected = c["expect"]["tool"]
         assert set(expected if isinstance(expected, list) else [expected]) <= tools, c["id"]
@@ -54,5 +55,6 @@ async def test_evaluate_against_fake_model(fakes):
     # Модель получает tools ассистента без писем и ту же маршрутизацию провайдеров, что у стенда.
     body = fakes.state.llm_requests[0]
     assert {t["function"]["name"] for t in body["tools"]} == {
-        "list_vehicles", "get_vehicle_summary", "check_vehicle", "list_anomalies", "get_anomaly"}
+        "list_vehicles", "get_vehicle_summary", "get_vehicle_location", "check_vehicle",
+        "list_anomalies", "get_anomaly", "archive_anomalies"}
     assert body["provider"] == {"require_parameters": True, "data_collection": "deny"}

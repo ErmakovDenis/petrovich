@@ -71,7 +71,7 @@ struct HomeView: View {
                             if notifications.unreadCount > 0 {
                                 Text(notifications.unreadCount > 9 ? "9+" : "\(notifications.unreadCount)")
                                     .font(PetrovichFont.ui(9, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(c.onHigh)
                                     .frame(width: 16, height: 16)
                                     .background(c.high)
                                     .clipShape(Circle())
@@ -635,7 +635,12 @@ private struct StatusBanner: View {
     }
 
     private var onColor: Color {
-        effectiveTone == .neutral ? c.ink : .white
+        switch effectiveTone {
+        case .red: return c.onHigh
+        case .yellow: return c.onMed
+        case .green: return c.onOk
+        case .neutral: return c.ink
+        }
     }
 
     var body: some View {

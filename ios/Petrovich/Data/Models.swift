@@ -812,6 +812,7 @@ struct TelegramSubscription: Codable, Hashable {
     var mutedKinds: [String]
     var repeatHours: Int?
     var reports: TelegramReportSettings
+    var combineSchemas: Bool
 
     static let `default` = TelegramSubscription(
         vehicleIds: nil,
@@ -822,11 +823,12 @@ struct TelegramSubscription: Codable, Hashable {
         quietToHour: 7,
         mutedKinds: [],
         repeatHours: nil,
-        reports: .default
+        reports: .default,
+        combineSchemas: false
     )
 
     enum CodingKeys: String, CodingKey {
-        case vehicleIds, warnings, info, dailyLimit, quietFromHour, quietToHour, mutedKinds, repeatHours, reports
+        case vehicleIds, warnings, info, dailyLimit, quietFromHour, quietToHour, mutedKinds, repeatHours, reports, combineSchemas
     }
 
     init(
@@ -838,7 +840,8 @@ struct TelegramSubscription: Codable, Hashable {
         quietToHour: Int? = 7,
         mutedKinds: [String] = [],
         repeatHours: Int? = nil,
-        reports: TelegramReportSettings = .default
+        reports: TelegramReportSettings = .default,
+        combineSchemas: Bool = false
     ) {
         self.vehicleIds = vehicleIds
         self.warnings = warnings
@@ -849,6 +852,7 @@ struct TelegramSubscription: Codable, Hashable {
         self.mutedKinds = mutedKinds
         self.repeatHours = repeatHours
         self.reports = reports
+        self.combineSchemas = combineSchemas
     }
 
     init(from decoder: Decoder) throws {
@@ -862,6 +866,7 @@ struct TelegramSubscription: Codable, Hashable {
         mutedKinds = try c.decodeIfPresent([String].self, forKey: .mutedKinds) ?? []
         repeatHours = try c.decodeIfPresent(Int.self, forKey: .repeatHours)
         reports = try c.decodeIfPresent(TelegramReportSettings.self, forKey: .reports) ?? .default
+        combineSchemas = try c.decodeIfPresent(Bool.self, forKey: .combineSchemas) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -896,6 +901,7 @@ struct TelegramSubscription: Codable, Hashable {
             try c.encodeNil(forKey: .repeatHours)
         }
         try c.encode(reports, forKey: .reports)
+        try c.encode(combineSchemas, forKey: .combineSchemas)
     }
 }
 

@@ -44,6 +44,7 @@ import ru.petrovich.telemetry.ServiceLocator
 import ru.petrovich.telemetry.anomaly.Anomaly
 import ru.petrovich.telemetry.anomaly.VehicleActivity
 import ru.petrovich.telemetry.data.Vehicle
+import ru.petrovich.telemetry.data.VehicleOnlineInfo
 import ru.petrovich.telemetry.ui.common.MessageBox
 import ru.petrovich.telemetry.ui.common.PeriodChips
 import ru.petrovich.telemetry.ui.common.PeriodPreset
@@ -78,7 +79,7 @@ private val CardPresets = listOf(
 /**
  * 3.13 «Карточка машины»: номер крупно, период (пресеты + свой), три показателя (в баке,
  * пробег, холостой ход — честно посчитаны из телеметрии), детали, текущая аномалия (если есть)
- * и «Петрович помнит». Кнопка «Показать на карте» скрыта: у AutoGRAPH нет GPS/маршрута.
+ * и «Петрович помнит». Последняя точка — из GetOnlineInfo через стенд; трек за день по-прежнему схематичный.
  */
 @Composable
 fun VehicleCardScreen(
@@ -94,6 +95,7 @@ fun VehicleCardScreen(
     val anomalies = remember(allAnomalies, settings?.mutedKinds) { allAnomalies.shown(settings?.mutedKinds.orEmpty()) }
     var vehicle by remember(vehicleId) { mutableStateOf<Vehicle?>(null) }
     var vehicleLoaded by remember(vehicleId) { mutableStateOf(false) }
+    var online by remember(vehicleId) { mutableStateOf<VehicleOnlineInfo?>(null) }
     var selectedPresetId by remember { mutableStateOf<String?>("today") }
     var customRange by remember { mutableStateOf<TimeRange?>(null) }
     fun activeRange(): TimeRange =
@@ -118,9 +120,13 @@ fun VehicleCardScreen(
     LaunchedEffect(vehicleId) {
         vehicleLoaded = false
         vehicleError = null
+        online = null
         runCatchingCancellable { ServiceLocator.telemetry.vehicles().firstOrNull { it.id == vehicleId } }
             .onSuccess { vehicle = it; vehicleLoaded = true }
             .onFailure { vehicleLoaded = true; vehicleError = it.message ?: it.toString() }
+        runCatchingCancellable {
+            ServiceLocator.telemetry.onlineInfo(listOf(vehicleId))?.vehicles?.firstOrNull { it.id == vehicleId }
+        }.onSuccess { online = it }
     }
 
     // Пресеты по очереди: месяц — десятки кусков AutoGRAPH; параллельно с неделей часто таймаутится → «—».
@@ -266,7 +272,7 @@ fun VehicleCardScreen(
 
                     SurfaceCard(shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.padding(horizontal = 16.dp)) {
-                            DetailRow("Где", whereText(v, stats))
+                            DetailRow("Где", whereText(v, stats, online))
                             HorizontalDivider(color = c.line)
                             DetailRow("Последняя связь", lastContactText(stats))
                             HorizontalDivider(color = c.line)
@@ -339,10 +345,16 @@ private fun DetailRow(label: String, value: String, valueColor: androidx.compose
     }
 }
 
-private fun whereText(v: Vehicle, stats: VehicleStats?): String = when (stats?.activity) {
-    VehicleActivity.ON_LINE -> "в пути"
-    VehicleActivity.STOPPED -> v.group?.let { "на базе «$it»" } ?: "стоит"
-    else -> "нет связи"
+private fun whereText(v: Vehicle, stats: VehicleStats?, online: VehicleOnlineInfo?): String {
+    val address = online?.address?.takeIf { it.isNotBlank() }
+    if (address != null) return address
+    val pos = online?.position
+    if (pos != null) return "%.5f, %.5f".format(pos.lat, pos.lng)
+    return when (stats?.activity) {
+        VehicleActivity.ON_LINE -> "в пути"
+        VehicleActivity.STOPPED -> v.group?.let { "на базе «$it»" } ?: "стоит"
+        else -> "нет связи"
+    }
 }
 
 private fun lastContactText(stats: VehicleStats?): String {

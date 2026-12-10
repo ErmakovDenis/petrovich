@@ -1,5 +1,5 @@
-"""Клиент AutoGRAPH для загрузки телеметрии от имени пользователя: EnumDevices, EnumParameters, GetTripTables;
-Login и EnumSchemas — для фоновой проверки, когда пользователь разрешил стенду входить самостоятельно.
+"""Клиент AutoGRAPH для загрузки телеметрии от имени пользователя: EnumDevices, EnumParameters, GetTripTables,
+GetOnlineInfo; Login и EnumSchemas — для фоновой проверки, когда пользователь разрешил стенду входить самостоятельно.
 
 Повторяет `AutoGraphTelemetryRepository` и `ApiFactory` приложения: даты `yyyyMMdd-HHmm` в поясе токена (UTCOffset
 при Login), период частями по FS_AUTOGRAPH_CHUNK_HOURS, gzip, до FS_AUTOGRAPH_RETRIES попыток при сетевой ошибке.
@@ -25,8 +25,6 @@ from ..schemas.contract import Vehicle
 from ..telemetry.mapper import TripTablesBuilder
 from ..telemetry.parameters import RParameter
 from .errors import AutoGraphUnavailable, LoginRejected, SessionInvalid
-
-from .schema_ids import parse_schema_ids
 
 log = logging.getLogger(__name__)
 
@@ -175,10 +173,16 @@ class AutoGraphClient:
 
     async def schema_ids(self, session: str) -> set[str]:
         """Схемы, доступные пользователю токена (EnumSchemas)."""
+        return {s["id"] for s in await self.schemas(session)}
+
+    async def schemas(self, session: str) -> list[dict[str, str]]:
+        """Схемы пользователя токена: [{id, name}, ...] из EnumSchemas."""
+        from .schema_ids import parse_schemas
+
         data = await self._json("EnumSchemas", {"session": session})
         if not isinstance(data, list):
             raise SessionInvalid()
-        return parse_schema_ids(data)
+        return parse_schemas(data)
 
     async def enum_devices(self, session: str, schema_id: str) -> list[Vehicle]:
         """Машины схемы, доступные пользователю (Allowed), по имени — как vehicles() в приложении."""
@@ -209,6 +213,36 @@ class AutoGraphClient:
         device = data.get(vehicle_id) if isinstance(data, dict) else None
         raw = device.get("OnlineParams") if isinstance(device, dict) else None
         return [RParameter.from_json(p) for p in raw or [] if isinstance(p, dict) and p.get("Name") is not None]
+
+    async def get_online_info(self, session: str, schema_id: str, vehicle_ids: list[str]) -> Any:
+        """Последнее местоположение ТС (GetOnlineInfo). Ответ — словарь или массив Key/Value; разбор снаружи."""
+        if not vehicle_ids:
+            return {}
+        merged: Any = None
+        base = {"session": session, "schemaID": schema_id}
+        for batch in self._id_batches(base, vehicle_ids):
+            data = await self._json("GetOnlineInfo", {**base, "IDs": ",".join(batch)})
+            merged = _merge_online(merged, data)
+        return merged if merged is not None else {}
+
+    def _id_batches(self, base: dict[str, Any], ids: list[str]) -> list[list[str]]:
+        """Делит ID машин так, чтобы адрес GetOnlineInfo не превышал FS_AUTOGRAPH_MAX_QUERY_CHARS."""
+        limit = self._settings.autograph_max_query_chars
+        url = self._url("GetOnlineInfo")
+
+        def length(batch: list[str]) -> int:
+            return len(str(httpx.URL(url, params={**base, "IDs": ",".join(batch)})))
+
+        batches: list[list[str]] = []
+        current: list[str] = []
+        for vid in ids:
+            if current and length(current + [vid]) > limit:
+                batches.append(current)
+                current = []
+            current.append(vid)
+        if current:
+            batches.append(current)
+        return batches
 
     def _batches(self, base: dict[str, Any], names: list[str]) -> list[list[str]]:
         """Делит параметры так, чтобы адрес запроса не превышал FS_AUTOGRAPH_MAX_QUERY_CHARS."""
@@ -254,3 +288,15 @@ class AutoGraphClient:
                     except (ijson.JSONError, ValueError) as e:
                         log.warning("AutoGRAPH GetTripTables: некорректный ответ: %s", type(e).__name__)
                         raise AutoGraphUnavailable("AutoGRAPH вернул некорректный ответ") from e
+
+
+def _merge_online(left: Any, right: Any) -> Any:
+    """Склеивает ответы GetOnlineInfo по пачкам ID (словарь или массив Key/Value)."""
+    if left is None:
+        return right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return {**left, **right}
+    if isinstance(left, list) and isinstance(right, list):
+        return left + right
+    # Разные формы на пачках не ожидаются; оставляем последний полный ответ.
+    return right

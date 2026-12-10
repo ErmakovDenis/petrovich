@@ -231,7 +231,7 @@ private fun CallConfirmSheet(contact: Contact, onDismiss: () -> Unit, onCall: ()
             // Кнопка звонка — зелёная с иконкой трубки, отдельно от словаря кнопок макета (4. Общие элементы: «звонок — зелёная»).
             SoftButton(
                 "Позвонить", onCall, Modifier.fillMaxWidth(), enabled = contact.phone.isNotBlank(),
-                container = c.ok, content = c.onAccent, leading = Icons.Outlined.Call,
+                container = c.ok, content = c.onOk, leading = Icons.Outlined.Call,
             )
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                 Text("Отмена", color = c.muted, style = MaterialTheme.typography.labelLarge)

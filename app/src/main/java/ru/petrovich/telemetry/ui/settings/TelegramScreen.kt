@@ -89,6 +89,17 @@ internal suspend fun syncTelegramLinked(chats: List<TelegramChat>? = null) {
     }
 }
 
+/** Проставить combineSchemas во все подключённые чаты бота (общий показ схем). */
+internal suspend fun syncCombineSchemas(enabled: Boolean) {
+    val chats = runCatchingCancellable { ServiceLocator.telegram.chats() }.getOrNull()?.chats ?: return
+    for (chat in chats) {
+        if (chat.subscription.combineSchemas == enabled) continue
+        runCatchingCancellable {
+            ServiceLocator.telegram.setSubscription(chat.chatId, chat.subscription.copy(combineSchemas = enabled))
+        }
+    }
+}
+
 /** Варианты как в боте (/settings): лимит в день и тихие часы. */
 private val LIMITS = listOf<Int?>(3, 5, 10, null)
 private val QUIET = listOf<Pair<Int?, Int?>>(22 to 7, 23 to 7, null to null)

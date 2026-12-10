@@ -3,13 +3,16 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
-from ..autograph.errors import AutoGraphUnavailable
+from ..autograph.client import AutoGraphClient
+from ..autograph.errors import AutoGraphUnavailable, SchemaForbidden, SessionInvalid
+from ..autograph.session import AutoGraphSessionChecker
 from ..background.access import AccessRepository, user_key
 from ..config import Settings, get_settings
 from ..schemas.contract import Severity
 from ..schemas.store import feed_list_filters
 from ..schemas.telegram import (
     ChatProblems,
+    ChatSchemasResponse,
     ConnectRequest,
     DailyReport,
     LinkRequest,
@@ -20,6 +23,8 @@ from ..schemas.telegram import (
     PairCodeRequest,
     PairCodeResponse,
     PairRequest,
+    SchemaOption,
+    SetSchemaRequest,
     Subscription,
     TelegramChats,
     WeeklyReport,
@@ -34,6 +39,8 @@ from ..telemetry.service import TelemetryService
 from .deps import (
     UserSession,
     get_access,
+    get_autograph_client,
+    get_session_checker,
     get_store,
     get_telegram_links,
     get_telegram_sessions,
@@ -82,9 +89,8 @@ def _login(name: str | None) -> str:
 
 async def _check_access(access: AccessRepository, device_id: str, user: UserSession, name: str) -> None:
     """Бот работает по доступу фоновой проверки: он должен быть выдан этим устройством этого пользователя в этой схеме."""
-    grant = await access.get(device_id)
-    if grant is None or grant.schema_id != user.schema_id or \
-            user_key(grant.user_name, grant.device_id) != user_key(name, ""):
+    grant = await access.get(device_id, user.schema_id)
+    if grant is None or user_key(grant.user_name, grant.device_id) != user_key(name, ""):
         raise HTTPException(status.HTTP_409_CONFLICT, NO_BACKGROUND)
 
 
@@ -204,6 +210,58 @@ async def me(chat: Chat, sessions: Annotated[TelegramSessions, Depends(get_teleg
     except (NoAccess, AutoGraphUnavailable) as e:
         error = str(e)
     return MeResponse(**chat.view().model_dump(), vehicles=vehicles, vehicles_error=error)
+
+
+@router.get("/me/schemas", response_model=ChatSchemasResponse, response_model_by_alias=True)
+async def chat_schemas(
+    chat: Chat, sessions: Annotated[TelegramSessions, Depends(get_telegram_sessions)],
+    client: Annotated[AutoGraphClient, Depends(get_autograph_client)],
+) -> ChatSchemasResponse:
+    """Бот: схемы AutoGRAPH логина чата — для переключения активной схемы без переподключения."""
+    try:
+        token = await sessions.session(chat)
+        schemas = await client.schemas(token)
+    except NoAccess as e:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(e)) from e
+    except (AutoGraphUnavailable, SessionInvalid) as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e) or "AutoGRAPH недоступен") from e
+    return ChatSchemasResponse(
+        current_schema_id=chat.schema_id,
+        schemas=[SchemaOption(id=s["id"], name=s["name"]) for s in schemas],
+    )
+
+
+@router.post("/me/schema", response_model=LinkView, response_model_by_alias=True)
+async def set_chat_schema(
+    request: SetSchemaRequest, chat: Chat,
+    sessions: Annotated[TelegramSessions, Depends(get_telegram_sessions)],
+    client: Annotated[AutoGraphClient, Depends(get_autograph_client)],
+    checker: Annotated[AutoGraphSessionChecker, Depends(get_session_checker)], links: Links,
+) -> LinkView:
+    """Бот: сменить активную схему чата. Нужно право логина на схему; фильтр машин в подписке сбрасывается."""
+    schema_id = request.schema_id.strip()
+    try:
+        token = await sessions.session(chat)
+        schemas = await client.schemas(token)
+    except NoAccess as e:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(e)) from e
+    except (AutoGraphUnavailable, SessionInvalid) as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e) or "AutoGRAPH недоступен") from e
+    by_id = {s["id"]: s["name"] for s in schemas}
+    if schema_id not in by_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нет доступа к этой схеме AutoGRAPH")
+    try:
+        await checker.verify(token, schema_id)
+    except SchemaForbidden as e:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Нет доступа к этой схеме AutoGRAPH") from e
+    except SessionInvalid as e:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(e) or NO_BACKGROUND) from e
+    except AutoGraphUnavailable as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e) or "AutoGRAPH недоступен") from e
+    updated = await links.set_schema(chat.chat_id, schema_id, by_id[schema_id])
+    if updated is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Чат не подключён")
+    return updated.view()
 
 
 # Не ниже выбранной важности: INFO — любые.

@@ -56,8 +56,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import ru.petrovich.telemetry.BuildConfig
 import ru.petrovich.telemetry.ServiceLocator
+import ru.petrovich.telemetry.data.Schema
 import ru.petrovich.telemetry.data.TELEGRAM_CATEGORIES
 import ru.petrovich.telemetry.data.TELEGRAM_KINDS
 import ru.petrovich.telemetry.data.settings.DefaultReportDays
@@ -73,8 +78,8 @@ import java.time.DayOfWeek
 import java.time.format.TextStyle
 import java.util.Locale
 
-/** Шаги мастера: вход → настройки после AutoGRAPH. */
-private enum class Step { WELCOME, THEME, REPORT, PROBLEMS, NOTIFY }
+/** Шаги мастера: вход → схема → настройки после AutoGRAPH. */
+private enum class Step { WELCOME, SCHEMA, THEME, REPORT, PROBLEMS, NOTIFY }
 
 private val ReportTimeOptions = listOf("07:00", "08:00", "09:00", "10:00")
 private val QuietStartOptions = listOf("21:00", "22:00", "23:00")
@@ -105,6 +110,8 @@ fun OnboardingScreen(onConnected: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
+    var schemas by remember { mutableStateOf<List<Schema>>(emptyList()) }
+    var selectedSchemaId by rememberSaveable { mutableStateOf("") }
 
     var connectError by remember { mutableStateOf<ConnectError?>(null) }
     var showError by remember { mutableStateOf(false) }
@@ -115,6 +122,7 @@ fun OnboardingScreen(onConnected: () -> Unit) {
         mutableStateOf(DefaultReportDays.joinToString(",") { it.name })
     }
     var voiceReport by rememberSaveable { mutableStateOf(true) }
+    var combineSchemas by rememberSaveable { mutableStateOf(false) }
     var mutedCsv by rememberSaveable { mutableStateOf("") }
     var limitDailyPush by rememberSaveable { mutableStateOf(true) }
     var quietHoursEnabled by rememberSaveable { mutableStateOf(true) }
@@ -147,18 +155,20 @@ fun OnboardingScreen(onConnected: () -> Unit) {
         scope.launch {
             runCatchingCancellable { ServiceLocator.autoGraph.schemas(user.trim(), password) }
                 .onSuccess { list ->
-                    val schema = list.firstOrNull()
-                    if (schema == null) {
+                    if (list.isEmpty()) {
                         loginError = "Для этого логина нет доступных схем."
                     } else {
+                        schemas = list
+                        val pick = list.singleOrNull() ?: list.firstOrNull { it.id == selectedSchemaId } ?: list.first()
+                        selectedSchemaId = pick.id
                         ServiceLocator.settings.update {
                             it.copy(
                                 userName = user.trim(), password = password, demoMode = false,
-                                schemaId = schema.id, schemaName = schema.name,
+                                schemaId = pick.id, schemaName = pick.name,
                             )
                         }
                         ServiceLocator.onDataSourceChanged()
-                        stepOrdinal = Step.THEME.ordinal
+                        stepOrdinal = Step.SCHEMA.ordinal
                     }
                 }
                 .onFailure { e ->
@@ -169,6 +179,17 @@ fun OnboardingScreen(onConnected: () -> Unit) {
                     showError = true
                 }
             busy = false
+        }
+    }
+
+    fun confirmSchema() {
+        val schema = schemas.firstOrNull { it.id == selectedSchemaId } ?: return
+        scope.launch {
+            ServiceLocator.settings.update {
+                it.copy(schemaId = schema.id, schemaName = schema.name, combineSchemas = combineSchemas)
+            }
+            ServiceLocator.onDataSourceChanged()
+            goNext()
         }
     }
 
@@ -186,6 +207,7 @@ fun OnboardingScreen(onConnected: () -> Unit) {
                     reportTime = reportTime,
                     reportDays = reportDays.ifEmpty { DefaultReportDays },
                     voiceReportEnabled = voiceReport,
+                    combineSchemas = combineSchemas,
                     mutedKinds = mutedKinds,
                     limitDailyPush = limitDailyPush,
                     quietHoursEnabled = quietHoursEnabled,
@@ -231,6 +253,15 @@ fun OnboardingScreen(onConnected: () -> Unit) {
                 busy = busy, error = loginError,
                 onSubmit = ::attemptLogin,
                 onCantLogin = { showError = true },
+            )
+            Step.SCHEMA -> SchemaStep(
+                schemas = schemas,
+                selectedId = selectedSchemaId,
+                onSelect = { selectedSchemaId = it },
+                combineSchemas = combineSchemas,
+                onCombineSchemas = { combineSchemas = it },
+                onNext = ::confirmSchema,
+                onBack = ::goBack,
             )
             Step.THEME -> ThemeStep(
                 theme = theme,
@@ -337,7 +368,12 @@ private fun WelcomeStep(
             Box(Modifier.size(64.dp).clip(CircleShape).background(c.accent), contentAlignment = Alignment.Center) {
                 Text("П", color = c.onAccent, fontFamily = Petrovich.display, fontWeight = FontWeight.Bold, fontSize = 26.sp)
             }
-            Text("Здравствуйте!\nЯ Петрович", textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "Здравствуйте!\nЯ Петрович",
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.headlineSmall,
+                color = c.ink,
+            )
             Text(
                 "Слежу за вашим автопарком и коротко расскажу, что важно.",
                 textAlign = TextAlign.Center, color = c.muted, style = MaterialTheme.typography.bodyMedium,
@@ -403,7 +439,70 @@ private fun Promise(icon: androidx.compose.ui.graphics.vector.ImageVector, text:
         Box(Modifier.size(32.dp).clip(CircleShape).background(c.accentSoft), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = c.accent, modifier = Modifier.size(16.dp))
         }
-        Text(text, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = c.ink, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SchemaStep(
+    schemas: List<Schema>,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+    combineSchemas: Boolean,
+    onCombineSchemas: (Boolean) -> Unit,
+    onNext: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val c = Petrovich.colors
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Схема автопарка", style = MaterialTheme.typography.headlineSmall, color = c.ink)
+            Text(
+                "Выберите схему AutoGRAPH, с которой начнёте работу.",
+                style = MaterialTheme.typography.bodyMedium, color = c.muted,
+            )
+        }
+        Text(
+            "Другие схемы автопарков можно выбрать позже в Настройки → Подключение.",
+            style = MaterialTheme.typography.bodySmall,
+            color = c.muted,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface2).padding(12.dp),
+        )
+        SurfaceCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                schemas.forEachIndexed { i, schema ->
+                    if (i > 0) HorizontalDivider(color = c.line)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .selectable(selected = schema.id == selectedId, onClick = { onSelect(schema.id) })
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = schema.id == selectedId,
+                            onClick = null,
+                            colors = RadioButtonDefaults.colors(selectedColor = c.accent),
+                        )
+                        Text(schema.name, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodyLarge, color = c.ink)
+                    }
+                }
+            }
+        }
+        if (schemas.size > 1) {
+            SurfaceCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    SwitchRow(
+                        "Общий доклад по схемам",
+                        "Дом, доклад и Telegram — по всем схемам логина. Уведомления всё равно приходят отдельно по каждой схеме.",
+                        combineSchemas,
+                        onCombineSchemas,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        StepNav(onBack = onBack, onNext = onNext, nextLabel = "Продолжить")
     }
 }
 
@@ -415,9 +514,10 @@ private fun ThemeStep(
     onBack: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        val c = Petrovich.colors
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Оформление", style = MaterialTheme.typography.headlineSmall)
-            Text("Как показывать экраны Петровича.", style = MaterialTheme.typography.bodyMedium, color = Petrovich.colors.muted)
+            Text("Оформление", style = MaterialTheme.typography.headlineSmall, color = c.ink)
+            Text("Как показывать экраны Петровича.", style = MaterialTheme.typography.bodyMedium, color = c.muted)
         }
         EditableLaterNote()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -441,15 +541,15 @@ private fun ReportStep(
     val c = Petrovich.colors
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Утренний доклад", style = MaterialTheme.typography.headlineSmall)
+            Text("Утренний доклад", style = MaterialTheme.typography.headlineSmall, color = c.ink)
             Text("Когда и в какие дни присылать сводку по парку.", style = MaterialTheme.typography.bodyMedium, color = c.muted)
         }
         EditableLaterNote()
-        Text("Время", style = MaterialTheme.typography.titleSmall)
+        Text("Время", style = MaterialTheme.typography.titleSmall, color = c.ink)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ReportTimeOptions.forEach { t -> PChip(t, selected = t == reportTime, onClick = { onReportTime(t) }) }
         }
-        Text("Дни недели", style = MaterialTheme.typography.titleSmall)
+        Text("Дни недели", style = MaterialTheme.typography.titleSmall, color = c.ink)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             WeekdayOrder.forEach { day ->
                 val on = day in reportDays
@@ -466,7 +566,7 @@ private fun ReportStep(
                 ) { Text(label, style = MaterialTheme.typography.labelMedium) }
             }
         }
-        Text("Формат", style = MaterialTheme.typography.titleSmall)
+        Text("Формат", style = MaterialTheme.typography.titleSmall, color = c.ink)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PChip("Только текст", selected = !voiceReport, onClick = { onVoice(false) })
             PChip("Текст и голос", selected = voiceReport, onClick = { onVoice(true) })
@@ -486,7 +586,7 @@ private fun ProblemsStep(
     val c = Petrovich.colors
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Какие проблемы показывать", style = MaterialTheme.typography.headlineSmall)
+            Text("Какие проблемы показывать", style = MaterialTheme.typography.headlineSmall, color = c.ink)
             Text(
                 "Выключенное не видно в списках и не приходит уведомлением, даже срочное.",
                 style = MaterialTheme.typography.bodyMedium, color = c.muted,
@@ -499,6 +599,7 @@ private fun ProblemsStep(
                     Text(
                         TELEGRAM_CATEGORIES.getValue(category),
                         style = MaterialTheme.typography.labelLarge,
+                        color = c.ink,
                         modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                     )
                     kinds.forEach { (kind, name) ->
@@ -510,7 +611,7 @@ private fun ProblemsStep(
                                 checked = kind !in mutedKinds,
                                 onCheckedChange = { on -> onToggle(kind, on) },
                             )
-                            Text(name, style = MaterialTheme.typography.bodyMedium)
+                            Text(name, style = MaterialTheme.typography.bodyMedium, color = c.ink)
                         }
                     }
                 }
@@ -533,7 +634,7 @@ private fun NotifyStep(
     val c = Petrovich.colors
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Уведомления", style = MaterialTheme.typography.headlineSmall)
+            Text("Уведомления", style = MaterialTheme.typography.headlineSmall, color = c.ink)
             Text("Сколько обычных push в день и когда тихие часы.", style = MaterialTheme.typography.bodyMedium, color = c.muted)
         }
         EditableLaterNote()
@@ -550,11 +651,11 @@ private fun NotifyStep(
             }
         }
         if (quietHoursEnabled) {
-            Text("Начало тихих часов", style = MaterialTheme.typography.titleSmall)
+            Text("Начало тихих часов", style = MaterialTheme.typography.titleSmall, color = c.ink)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuietStartOptions.forEach { t -> PChip(t, selected = t == quietStart, onClick = { onQuietStart(t) }) }
             }
-            Text("Конец тихих часов", style = MaterialTheme.typography.titleSmall)
+            Text("Конец тихих часов", style = MaterialTheme.typography.titleSmall, color = c.ink)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuietEndOptions.forEach { t -> PChip(t, selected = t == quietEnd, onClick = { onQuietEnd(t) }) }
             }
@@ -573,7 +674,7 @@ private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onCheck
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
         Switch(
@@ -602,7 +703,7 @@ private fun ConnectionErrorScreen(error: ConnectError?, onRetry: () -> Unit, onW
             }
             Text(
                 "Не получилось подключиться к АвтоГРАФ",
-                textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineSmall, color = c.ink,
             )
             Text(
                 error?.message ?: "Проверьте логин, пароль и адрес сервера в АвтоГРАФ.WEB. Если всё верно — скорее всего, у дилера старая версия сервера.",
@@ -611,7 +712,7 @@ private fun ConnectionErrorScreen(error: ConnectError?, onRetry: () -> Unit, onW
         }
         SurfaceCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Что сказать дилеру", style = MaterialTheme.typography.titleSmall)
+                Text("Что сказать дилеру", style = MaterialTheme.typography.titleSmall, color = c.ink)
                 Text("Нужен сервер АвтоГРАФ.WEB версии 2023.2.3.28 или новее.", style = MaterialTheme.typography.bodyMedium, color = c.muted)
                 error?.supportCode?.let {
                     Text("Код для поддержки: $it · сервер дилера", style = MaterialTheme.typography.labelMedium, color = c.faint)

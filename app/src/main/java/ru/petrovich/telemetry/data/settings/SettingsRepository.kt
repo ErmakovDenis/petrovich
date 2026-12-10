@@ -72,6 +72,11 @@ data class AppSettings(
      * приложения и не приходят уведомлением, даже срочные. Те же типы можно выключить в Telegram.
      */
     val mutedKinds: Set<String> = emptySet(),
+    /**
+     * Общая сводка по всем схемам AutoGRAPH логина (дом, доклад, Telegram при подключённом боте).
+     * Уведомления и отчёты всё равно формируются отдельно по каждой схеме.
+     */
+    val combineSchemas: Boolean = false,
     /** Не больше 3 обычных (не срочных) push в день — срочные идут без ограничения. */
     val limitDailyPush: Boolean = true,
     /** За какой день (yyyy-MM-dd) уже отправлен доклад — чтобы не дублировать. */
@@ -231,6 +236,7 @@ class SettingsRepository(private val context: Context) {
         val quietHoursStart = stringPreferencesKey("quiet_hours_start")
         val quietHoursEnd = stringPreferencesKey("quiet_hours_end")
         val mutedKinds = stringPreferencesKey("muted_kinds")
+        val combineSchemas = booleanPreferencesKey("combine_schemas")
         val limitDailyPush = booleanPreferencesKey("limit_daily_push")
         val lastReportDate = stringPreferencesKey("last_report_date")
         val pushCountDate = stringPreferencesKey("push_count_date")
@@ -293,6 +299,7 @@ class SettingsRepository(private val context: Context) {
         quietHoursStart = this[Keys.quietHoursStart] ?: "22:00",
         quietHoursEnd = this[Keys.quietHoursEnd] ?: "07:00",
         mutedKinds = this[Keys.mutedKinds].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+        combineSchemas = this[Keys.combineSchemas] ?: false,
         limitDailyPush = this[Keys.limitDailyPush] ?: true,
         lastReportDate = this[Keys.lastReportDate].orEmpty(),
         pushCountDate = this[Keys.pushCountDate].orEmpty(),
@@ -358,6 +365,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.quietHoursStart] = new.quietHoursStart
             p[Keys.quietHoursEnd] = new.quietHoursEnd
             p[Keys.mutedKinds] = new.mutedKinds.joinToString(",")
+            p[Keys.combineSchemas] = new.combineSchemas
             p[Keys.limitDailyPush] = new.limitDailyPush
             p[Keys.lastReportDate] = new.lastReportDate
             p[Keys.pushCountDate] = new.pushCountDate

@@ -47,6 +47,8 @@ class AnomalySync(
     private val onStandLastScan: suspend (Long?) -> Unit = {},
     /** Источник ленты и время последнего успешного API (для дисклеймеров). */
     private val onFeedState: suspend (feedSource: String, apiUpdatedAt: Long?) -> Unit = { _, _ -> },
+    /** Схемы логина для общей сводки: id → имя; пусто — только активная. */
+    private val schemaNames: suspend () -> Map<String, String> = { emptyMap() },
     /** Отметка уведомлений: самое позднее время обнаружения на стенде, о котором уже решали, уведомлять ли. */
     private val notifyMarkFile: File = File(reportFile.parentFile, "anomaly-notify-mark"),
 ) {
@@ -79,10 +81,33 @@ class AnomalySync(
             return@withLock null
         }
         importLocal()
-        val list = stand.list(MAX_ITEMS)
-        val items = list.items
-        // Источник ленты и время последнего успешного ответа API Антифрод — для дисклеймеров на «Проблемах».
         val cur = settings()
+        val list = stand.list(MAX_ITEMS)
+        var items = list.items
+        // Общая сводка: подтянуть ленты остальных схем и пометить машину схемой.
+        if (cur.combineSchemas) {
+            val names = schemaNames()
+            val merged = linkedMapOf<String, Anomaly>()
+            for (a in items) merged[a.id] = a
+            for ((sid, sname) in names) {
+                if (sid == cur.schemaId) continue
+                val extra = runCatchingCancellable { stand.list(MAX_ITEMS, sid) }.getOrNull() ?: continue
+                for (a in extra.items) {
+                    merged.putIfAbsent(a.id, a.copy(vehicleName = "$sname · ${a.vehicleName}"))
+                }
+            }
+            // Активную схему тоже подписать, если схем больше одной.
+            if (names.size > 1) {
+                val active = names[cur.schemaId] ?: cur.schemaName
+                if (active.isNotBlank()) {
+                    for ((id, a) in merged) {
+                        if (!a.vehicleName.contains(" · ")) merged[id] = a.copy(vehicleName = "$active · ${a.vehicleName}")
+                    }
+                }
+            }
+            items = merged.values.sortedByDescending { it.eventTime }
+        }
+        // Источник ленты и время последнего успешного ответа API Антифрод — для дисклеймеров на «Проблемах».
         if (list.feedSource != cur.anomalyFeedSource || (list.apiUpdatedAt ?: 0L) != cur.anomalyApiUpdatedAt) {
             // Обновление настроек через внешний репозиторий — вызывающий (ServiceLocator) передаёт onFeedState.
             onFeedState(list.feedSource, list.apiUpdatedAt)
@@ -140,6 +165,26 @@ class AnomalySync(
     suspend fun resolve(id: String, resolution: Resolution, reason: String? = null) {
         if (onStand(id)) store.upsert(stand.resolve(id, resolution, reason), acknowledged = true)
         else store.resolve(id, resolution, reason)
+    }
+
+    /**
+     * Массово закрыть открытые события старше [olderThanDays] суток (стенд → вкладка «Закрыты»).
+     * Без хранилища на стенде — локально помечает те же записи как CONFIRMED.
+     * @return сколько закрыли.
+     */
+    suspend fun archiveOlderThan(olderThanDays: Int = 7): Int {
+        val before = java.time.LocalDateTime.now().minusDays(olderThanDays.toLong())
+        if (active()) {
+            val closed = stand.archive(before, Resolution.CONFIRMED)
+            refresh()
+            return closed
+        }
+        val open = store.anomalies.value.filter { a ->
+            a.resolution == null &&
+                runCatching { java.time.LocalDateTime.parse(a.eventTime) }.getOrNull()?.isBefore(before) == true
+        }
+        open.forEach { store.resolve(it.id, Resolution.CONFIRMED, null) }
+        return open.size
     }
 
     /** Вернуть в «ждут решения». */

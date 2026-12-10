@@ -145,6 +145,43 @@ def test_background_scan_finds_anomalies_without_the_app(client, fakes):
     assert r.new == 1 and listing(client)["total"] == 4
 
 
+def test_access_covers_all_login_schemas(client, fakes):
+    """EnumSchemas из нескольких схем — grant на каждую; фоновая проверка обходит все."""
+    fakes.state.schemas_for[VALID_TOKEN] = [
+        {"ID": "schema-1", "Name": "Колонна"},
+        {"ID": "schema-2", "Name": "ИП Другой"},
+    ]
+    grant(client)
+    grants = client.portal.call(client.app.state.access.usable)
+    assert {g.schema_id for g in grants if g.device_id == DEVICE_A} == {"schema-1", "schema-2"}
+    runs = {r.schema_id: r for r in run(client)}
+    assert set(runs) == {"schema-1", "schema-2"}
+    assert (runs["schema-1"].vehicles, runs["schema-1"].new) == (2, 3)
+    assert (runs["schema-2"].vehicles, runs["schema-2"].marked) == (2, True)
+
+
+def test_multi_schema_background_hits_petrovich_ai_once(make_client, fakes):
+    """Несколько схем логина в одном проходе — один запрос ленты API 1 курса, не N."""
+    from .fakes import FAKE_AI_PASSWORD, FAKE_AI_USER, PETROVICH_AI_EVENTS
+
+    fakes.state.schemas_for[VALID_TOKEN] = [
+        {"ID": "schema-1", "Name": "Колонна"},
+        {"ID": "schema-2", "Name": "ИП Другой"},
+    ]
+    fakes.state.petrovich_ai = "ok"
+    fakes.state.petrovich_ai_events = PETROVICH_AI_EVENTS
+    with make_client(settings(
+            petrovich_ai_url="http://fakes/petrovich", petrovich_ai_user=FAKE_AI_USER,
+            petrovich_ai_password=FAKE_AI_PASSWORD), background_loop=False) as client:
+        grant(client)
+        fakes.state.calls.clear()
+        runs = {r.schema_id: r for r in run(client)}
+        assert set(runs) == {"schema-1", "schema-2"}
+        assert runs["schema-1"].vehicles == 2 and runs["schema-2"].vehicles == 2
+        assert fakes.state.calls["ai_events"] == 1
+        assert fakes.state.calls["ai_login"] == 1
+
+
 def test_two_accounts_of_one_schema_do_not_double_autograph_requests(make_client, monkeypatch):
     """Схему открывают двое (Пётр на двух устройствах, Иван): каждая машина проверяется один раз. Тяжёлые
     запросы — как при одном пользователе; EnumDevices — по одному на пользователя (видимость машин разная)."""

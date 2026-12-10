@@ -38,7 +38,7 @@ class Decision(CamelModel):
     reason: str | None
     user_name: str | None
     decided_at: int
-    # app — решение из приложения; import — перенесено с устройства.
+    # app — из приложения; import — с устройства; archive — массовое закрытие старых.
     origin: str
 
 
@@ -83,6 +83,24 @@ class ResolveRequest(CamelModel):
     resolution: Resolution | None = None
     reason: str | None = Field(None, max_length=500)
     utc_offset_minutes: int = _OFFSET
+
+
+class ArchiveRequest(CamelModel):
+    """Массово закрыть открытые события, начавшиеся раньше [before] (местное время) — «в архив» / вкладка «Закрыты»."""
+
+    before: datetime
+    utc_offset_minutes: int = _OFFSET
+    # CONFIRMED — «Закрыто»; FALSE_ALARM — с причиной (по умолчанию «Архив»).
+    resolution: Resolution = Resolution.CONFIRMED
+    reason: str | None = Field(None, max_length=500)
+    # Только эти машины; None — все, что видны пользователю.
+    vehicle_ids: list[str] | None = None
+    # Не больше стольких за один вызов (остальные — повторным запросом).
+    limit: int = Field(5000, ge=1, le=20_000)
+
+
+class ArchiveResponse(CamelModel):
+    closed: int
 
 
 class ScanRequest(CamelModel):

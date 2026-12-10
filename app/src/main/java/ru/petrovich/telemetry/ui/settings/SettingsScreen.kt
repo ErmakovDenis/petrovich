@@ -134,6 +134,16 @@ fun SettingsScreen(onOpenConnection: () -> Unit, onRestartOnboarding: () -> Unit
 
             SectionLabel("Доклад")
             SettingsCard {
+                SettingsSwitchRow(
+                    "Общая сводка по схемам",
+                    "Дом, доклад и Telegram — по всем схемам логина. Уведомления всё равно приходят отдельно по каждой схеме.",
+                    s.combineSchemas,
+                    onChecked = { v ->
+                        save { it.copy(combineSchemas = v) }
+                        scope.launch { runCatchingCancellable { syncCombineSchemas(v) } }
+                    },
+                )
+                HorizontalDivider(color = c.line)
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Время", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                     SoftButton(s.reportTime, onClick = { timePicker = true }, container = c.accentSoft, content = c.accent)

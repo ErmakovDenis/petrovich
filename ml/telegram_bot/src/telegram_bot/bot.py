@@ -33,11 +33,13 @@ log = logging.getLogger(__name__)
 
 COMMANDS = [
     BotCommand(command="problems", description="Проблемы — ждут решения"),
+    BotCommand(command="archive", description="В архив старше 7 дней"),
     BotCommand(command="park", description="Парк"),
     BotCommand(command="report", description="Доклад за сутки"),
     BotCommand(command="week", description="Сводка за неделю"),
     BotCommand(command="export", description="Выгрузить события в Excel"),
     BotCommand(command="settings", description="Настройки"),
+    BotCommand(command="schema", description="Схема автопарка"),
     BotCommand(command="new", description="Новый разговор"),
     BotCommand(command="help", description="Помощь"),
 ]
@@ -127,6 +129,10 @@ def build_router(logic: Petrovich) -> Router:
     async def problems(message: Message) -> None:
         await deliver(message, [await logic.problems(message.chat.id)])
 
+    @router.message(Command("archive"))
+    async def archive(message: Message) -> None:
+        await deliver(message, [logic.archive_ask()])
+
     @router.message(Command("park"))
     async def park(message: Message) -> None:
         await deliver(message, [await logic.park(message.chat.id)])
@@ -146,6 +152,10 @@ def build_router(logic: Petrovich) -> Router:
     @router.message(Command("settings"))
     async def settings(message: Message) -> None:
         await deliver(message, [await logic.settings(message.chat.id)])
+
+    @router.message(Command("schema"))
+    async def schema(message: Message) -> None:
+        await deliver(message, [await logic.schema_picker(message.chat.id)])
 
     @router.message(F.voice | F.audio | F.video_note)
     async def voice(message: Message) -> None:

@@ -92,6 +92,8 @@ data class TelegramSubscription(
     val lists: TelegramListSettings = TelegramListSettings(),
     val card: TelegramCardSettings = TelegramCardSettings(),
     val reports: TelegramReportSettings = TelegramReportSettings(),
+    /** Общая сводка/доклады по всем схемам логина; уведомления всё равно по каждой схеме отдельно. */
+    val combineSchemas: Boolean = false,
 )
 
 /** Группы событий на экране — kinds API 1 курса (и те же в fallback-правилах). */

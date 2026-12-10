@@ -76,9 +76,14 @@ class Stand:
     async def me(self, chat_id: int) -> dict:
         return await self._call("GET", "/v1/telegram/me", chat_id)
 
+    async def schemas(self, chat_id: int) -> dict:
+        return await self._call("GET", "/v1/telegram/me/schemas", chat_id)
+
+    async def set_schema(self, chat_id: int, schema_id: str) -> dict:
+        return await self._call("POST", "/v1/telegram/me/schema", chat_id, json={"schemaId": schema_id})
+
     async def set_subscription(self, chat_id: int, subscription: dict) -> dict:
         return await self._call("PUT", "/v1/telegram/me/subscription", chat_id, json=subscription)
-
     async def unlink(self, chat_id: int) -> None:
         await self._call("DELETE", "/v1/telegram/me", chat_id)
 
@@ -136,6 +141,14 @@ class Stand:
                       offset: int) -> dict:
         return await self._call("POST", f"/v1/anomalies/{_segment(anomaly_id)}/resolve", chat_id,
                                 json={"resolution": resolution, "reason": reason, "utcOffsetMinutes": offset})
+
+    async def archive(self, chat_id: int, before: datetime, offset: int, resolution: str = "CONFIRMED",
+                      reason: str | None = None) -> dict:
+        """Закрыть открытые события старше [before] (местное время) — вкладка «Закрыты»."""
+        return await self._call("POST", "/v1/anomalies/archive", chat_id, json={
+            "before": f"{before:%Y-%m-%dT%H:%M}", "utcOffsetMinutes": offset,
+            "resolution": resolution, "reason": reason,
+        })
 
     # --- ассистент и письма ---
 
