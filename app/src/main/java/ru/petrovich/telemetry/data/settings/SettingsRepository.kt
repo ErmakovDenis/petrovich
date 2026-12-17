@@ -34,8 +34,8 @@ data class AppSettings(
     val identityGeneration: Long = 0,
     /** Пара уже недоступна приложению, но должна быть отозвана на исходном стенде. */
     val identityNeedsRevocation: Boolean = false,
-    /** Явное включение персональной истории; без подтверждённой личности v1 не подставляется. */
-    val serverChatHistory: Boolean = false,
+    /** Личная история включена по умолчанию; явный отказ сохраняется, без личности v1 не подставляется. */
+    val serverChatHistory: Boolean = true,
     /** Зашифрованные pointer и один pending запрос; полной локальной копии истории нет. */
     val conversationCiphertext: String = "",
     val backgroundChecks: Boolean = true,
@@ -207,6 +207,11 @@ fun AppSettings.invalidatingIdentityFrom(previous: AppSettings): AppSettings {
 
 private val Context.dataStore by preferencesDataStore("settings")
 
+private val serverChatHistoryKey = booleanPreferencesKey("server_chat_history")
+
+/** Отсутствие старого ключа включает историю, явно сохранённый отказ остаётся в силе. */
+internal fun Preferences.serverChatHistoryEnabled(): Boolean = this[serverChatHistoryKey] ?: true
+
 class SettingsRepository(private val context: Context) {
     private object Keys {
         val demo = booleanPreferencesKey("demo_mode")
@@ -218,7 +223,6 @@ class SettingsRepository(private val context: Context) {
         val identityCiphertext = stringPreferencesKey("identity_ciphertext_v1")
         val identityGeneration = longPreferencesKey("identity_generation")
         val identityNeedsRevocation = booleanPreferencesKey("identity_needs_revocation")
-        val serverChatHistory = booleanPreferencesKey("server_chat_history")
         val conversationCiphertext = stringPreferencesKey("conversation_ciphertext_v1")
         val background = booleanPreferencesKey("background_checks")
         val onboarded = booleanPreferencesKey("onboarded")
@@ -279,7 +283,7 @@ class SettingsRepository(private val context: Context) {
         identityCiphertext = this[Keys.identityCiphertext].orEmpty(),
         identityGeneration = this[Keys.identityGeneration] ?: 0,
         identityNeedsRevocation = this[Keys.identityNeedsRevocation] ?: false,
-        serverChatHistory = this[Keys.serverChatHistory] ?: false,
+        serverChatHistory = serverChatHistoryEnabled(),
         conversationCiphertext = this[Keys.conversationCiphertext].orEmpty(),
         backgroundChecks = this[Keys.background] ?: true,
         onboarded = this[Keys.onboarded] ?: false,
@@ -347,7 +351,7 @@ class SettingsRepository(private val context: Context) {
             p[Keys.identityCiphertext] = new.identityCiphertext
             p[Keys.identityGeneration] = new.identityGeneration
             p[Keys.identityNeedsRevocation] = new.identityNeedsRevocation
-            p[Keys.serverChatHistory] = new.serverChatHistory
+            p[serverChatHistoryKey] = new.serverChatHistory
             p[Keys.conversationCiphertext] = new.conversationCiphertext
             p[Keys.background] = new.backgroundChecks
             p[Keys.onboarded] = new.onboarded

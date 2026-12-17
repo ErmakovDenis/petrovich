@@ -217,7 +217,7 @@ def settings_buttons(sub: dict) -> list[list[Button]]:
 
 
 class Petrovich:
-    def __init__(self, stand: Stand, refs: Refs, history_max: int = 20, clock: Callable[[], datetime] = utc_now, *, server_history: bool = False):
+    def __init__(self, stand: Stand, refs: Refs, history_max: int = 20, clock: Callable[[], datetime] = utc_now, *, server_history: bool = True):
         self.server_history = server_history
         self._personal = PersonalHistory(stand, refs)
         self._stand = stand

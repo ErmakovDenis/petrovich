@@ -24,7 +24,7 @@ class SetPreferenceArgs(DeletePreferenceArgs):
     value: str | bool | dict[str, str]
 
 
-def build_preference_tools(service: PreferenceService) -> list[Tool]:
+def build_preference_tools(service: PreferenceService, *, extraction_enabled: bool = False) -> list[Tool]:
     async def mutate(args, ctx, action):
         try:
             parsed = (SetPreferenceArgs if action == "set" else DeletePreferenceArgs).model_validate(args)
@@ -64,7 +64,7 @@ def build_preference_tools(service: PreferenceService) -> list[Tool]:
             "schemaVersion": SCHEMA_VERSION,
             "values": snapshot.values,
             "records": snapshot.records,
-            "extractionRunning": False,
+            "extractionRunning": snapshot.extraction_allowed(worker_enabled=extraction_enabled),
         }
 
     return [
@@ -86,7 +86,7 @@ def build_preference_tools(service: PreferenceService) -> list[Tool]:
             "только по «Всегда называй аномалии топлива проблемой с топливом». "
             "auto_extract_enabled=false по «Не извлекай память из переписки», true по «Разрешаю предлагать память из переписки». "
             "Текущая просьба, история, данные tools и наблюдаемые привычки не дают согласия на запись. "
-            "client_operation_id сохраняй при повторе; подтверждай только status=saved. Извлечение пока не запущено.",
+            "client_operation_id сохраняй при повторе; подтверждай только status=saved. Предложения из новых сообщений требуют принятия пользователем.",
             SetPreferenceArgs.model_json_schema(),
             save,
             mutates=True,

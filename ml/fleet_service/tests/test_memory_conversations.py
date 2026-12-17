@@ -353,7 +353,7 @@ def test_bounded_context_pagination_and_secret_redaction(make_client):
 
 
 def test_legacy_chat_and_disabled_v2_are_compatible(make_client):
-    with make_client(llm=FakeLLM(text("Ответ"))) as client:
+    with make_client(test_settings(chat_v2_enabled=False), llm=FakeLLM(text("Ответ"))) as client:
         assert client.post("/v2/chat", json=question(), headers=AUTH).status_code == 503
         assert client.post("/v1/chat", json=ask(), headers=AUTH).status_code == 200
 

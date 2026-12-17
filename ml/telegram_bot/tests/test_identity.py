@@ -31,7 +31,7 @@ class IdentityStand:
 
 
 def logic(stand):
-    return Petrovich(stand, Refs(":memory:"), clock=lambda: datetime(2026, 11, 20))
+    return Petrovich(stand, Refs(":memory:"), clock=lambda: datetime(2026, 11, 20), server_history=False)
 
 
 def test_group_or_other_user_cannot_start_any_personal_operation():

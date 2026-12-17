@@ -85,7 +85,7 @@ def build_tools(
     if memory is not None and settings.memory_aliases_enabled:
         tools += build_memory_tools(AliasService(memory, resolver), settings.tool_max_vehicles)
     if memory is not None and settings.memory_preferences_enabled:
-        tools += build_preference_tools(PreferenceService(memory))
+        tools += build_preference_tools(PreferenceService(memory), extraction_enabled=settings.memory_extraction_enabled)
     if settings.memory_investigations_enabled:
         tools += build_investigation_tools(settings, telemetry, store, resolver)
     if emails is not None:

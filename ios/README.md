@@ -1,6 +1,7 @@
 # Петрович (iOS)
 
-Нативный клиент на SwiftUI — порт Android-приложения. Ветка `feature/ios-app`.
+Нативный клиент на SwiftUI — порт Android-приложения в общем репозитории.
+Состояние по исходникам на 14.12.2026 — в [сводке проекта](../ml/docs/current-status.md).
 Ходит в те же AutoGRAPH и стенд `fleet_service`.
 
 ## Требования
@@ -70,17 +71,31 @@ xcodebuild -scheme Petrovich -destination 'platform=iOS Simulator,name=iPhone 16
 | Парк | `GET /v1/vehicles` |
 | Аномалии | `GET /v1/anomalies?utcOffsetMinutes=&limit=` |
 | Виджеты | `GET /v1/widget-stats?from=&to=` (чанки по 13 дней при ошибке) |
-| Чат | `POST /v1/chat` (`messages`, `utcOffsetMinutes`, опционально `anomalyId`) |
+| Чат v1 | `POST /v1/chat` (`messages`, `utcOffsetMinutes`, опционально `anomalyId`) |
+| Личность и чат v2 | `AssistantIdentityStore`, `DurableChatService`: `/v2/identity`, `/v2/chat`, `/v2/conversations`; настройка `serverChatHistory`, секреты в Keychain |
 | Telegram | `GET /v1/telegram/chats`, `POST /v1/telegram/pair|link`, unlink по сегментам пути |
 | Scan | `POST /v1/anomalies/scan` (`fallbackRules` из настроек) |
 
 При 401 клиент заново логинится в AutoGRAPH и повторяет запрос один раз.
 
+Чат v2 и серверная история включены по умолчанию; доступ требует проверенной личности.
+Отсутствие ключа `serverChatHistory` включает историю, явно сохранённое `false` сохраняется. Миграция
+`0016` добавляет канал `ios`; наличие истории v2 не подтверждает полный паритет
+Android UI управления памятью. Актуальная сборка и ручная приёмка в сверке
+14.12.2026 не выполнялись.
+
+Серверные push пока не завершены: `DISABLE_APNS` задан в обеих конфигурациях,
+клиентский вызов `v1/devices/push-token` есть, но соответствующего API и отправителя
+APNs в `fleet_service` нет. Последняя позиция машины не заменяет дневной трек:
+экран карты показывает демо-схему или отсутствие маршрута.
+
 ### Антифрод (API 1 курса)
 
 Креды и вход в API Антифрод — **на стенде** (`FS_PETROVICH_AI_URL/USER/PASSWORD`). Контракт сервиса: cookie-сессия `petrovich_session` через `POST /api/v1/auth/login` (HTTP Basic больше не работает).
 
-iOS читает ленту через стенд и показывает дисклеймер по `feedSource` (`api` / `api_cache` / `rules` / `unavailable`). Переключатель «общие правила при недоступности» — в «Подключение и данные». Опциональный прямой клиент: `PetrovichAiClient` (cookie-auth), для отладки.
+iOS читает ленту через стенд и показывает дисклеймер по `feedSource` (`api` / `api_cache` / `rules` / `unavailable`). Переключатель «общие правила при недоступности» — в «Подключение и данные». Прямой `PetrovichAiClient` (cookie-auth) сохранён в исходниках, но `FleetRepository` его не использует.
+Текущая [карта источников](../ml/docs/data-sources.md) описывает также резервные правила
+на устройстве; интеграция API параллельной команды ожидает документацию.
 
 ## Структура
 

@@ -159,7 +159,7 @@ def test_bot_v2_uses_server_history_and_draft_status_without_legacy_history():
 
     async def run():
         stand, refs = FakeStand(), Refs(':memory:')
-        bot = Petrovich(stand, refs, server_history=True)
+        bot = Petrovich(stand, refs)
         bot.state(1001).offset = 300
         replies = await bot._ask(1001, 'Вопрос')
         assert replies[0].text == 'Данных нет'

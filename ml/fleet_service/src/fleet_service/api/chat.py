@@ -145,7 +145,7 @@ async def chat(
         user.schema_id, len(trimmed.messages), result.iterations, ", ".join(scope.routes) or "—",
         result.tool_calls or "—", len(ctx.drafts), time.monotonic() - started,
     )
-    reply = preference_reply(ctx, memory_reply(ctx, result.reply))
+    reply = preference_reply(ctx, memory_reply(ctx, result.reply), extraction_enabled=settings.memory_extraction_enabled)
     if settings.llm_reserve_degraded and "reserve" in scope.routes:
         # Резерв хуже основной модели (FS_LLM_RESERVE_DEGRADED): цифры те же — их считают tools, — но формулировки и
         # выбор инструментов могут быть проще. Пользователь должен это знать.

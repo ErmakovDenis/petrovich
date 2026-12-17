@@ -50,7 +50,7 @@ def enabled(**overrides):
 
 
 def test_identity_disabled_and_old_chat_compatible(make_client, fakes):
-    with make_client(llm=FakeLLM(text("Готово"))) as client:
+    with make_client(test_settings(identity_enabled=False), llm=FakeLLM(text("Готово"))) as client:
         assert bind(client).status_code == 503
         assert client.get("/v2/identity/me", headers=AUTH).status_code == 503
         result = client.post("/v1/chat", headers=AUTH, json=ask())

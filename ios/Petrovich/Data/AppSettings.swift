@@ -313,7 +313,7 @@ final class AppSettings: ObservableObject {
         }
         lastScanAt = Int64(defaults.object(forKey: Keys.lastScanAt) as? Int ?? 0)
         voiceReportEnabled = defaults.object(forKey: Keys.voiceReportEnabled) as? Bool ?? true
-        serverChatHistory = defaults.bool(forKey: Keys.serverChatHistory)
+        serverChatHistory = defaults.object(forKey: Keys.serverChatHistory) as? Bool ?? true
         lastReportDate = defaults.string(forKey: Keys.lastReportDate) ?? ""
         pushCritical = defaults.object(forKey: Keys.pushCritical) as? Bool ?? true
         pushWarning = defaults.object(forKey: Keys.pushWarning) as? Bool ?? true

@@ -32,8 +32,8 @@ def store(tmp_path):
     repo.dispose()
 
 
-def test_lifecycle_must_be_explicitly_configured(make_client, fakes):
-    with make_client(test_settings(identity_enabled=True)) as client:
+def test_explicit_unconfigured_lifecycle_blocks_identity(make_client, fakes):
+    with make_client(test_settings(identity_enabled=True, identity_account_lifecycle="unconfigured")) as client:
         result = client.post("/v2/identity/bind", json={"userName": "Пётр", "password": "fake-password", "schemaId": "schema-1",
                                                         "utcOffsetMinutes": 300, "consent": True})
         assert result.status_code == 503

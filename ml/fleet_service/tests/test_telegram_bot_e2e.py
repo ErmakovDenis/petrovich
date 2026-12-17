@@ -19,7 +19,7 @@ CHAT_ID = int(CHAT)
 def make_bot(client) -> Petrovich:
     http = httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app))
     stand = Stand("http://stand", BOT_TOKEN, 30, http=http)
-    return Petrovich(stand, Refs(":memory:"), clock=lambda: datetime(2026, 9, 16, 4, 0))
+    return Petrovich(stand, Refs(":memory:"), clock=lambda: datetime(2026, 9, 16, 4, 0), server_history=False)
 
 
 def test_bot_end_to_end(client):  # noqa: F811

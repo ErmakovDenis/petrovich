@@ -85,7 +85,7 @@ def test_save_new_conversation_restart_view_and_reset(make_client):
     llm = FakeLLM(
         tool_call("s", "set_user_preference", json.dumps(arguments())), text("Готово"), text("Ответ")
     )
-    with make_client(config(), llm=llm) as client:
+    with make_client(config(memory_aliases_enabled=False), llm=llm) as client:
         bound = enroll(client)
         response = client.post("/v1/chat", headers=headers(bound), json=ask("Всегда пиши коротко"))
         assert response.status_code == 200 and response.json()["reply"] == "Предпочтение сохранено."
@@ -377,7 +377,7 @@ def test_disabled_flag_preserves_legacy_chat_and_does_not_read_memory(make_clien
 
     monkeypatch.setattr(MemoryRepository, "preference_records", forbidden)
     llm = FakeLLM(text("Ответ"))
-    with make_client(test_settings(), llm=llm) as client:
+    with make_client(test_settings(memory_preferences_enabled=False), llm=llm) as client:
         response = client.post("/v1/chat", headers=AUTH, json=ask("Ответь подробно"))
         assert response.status_code == 200 and style_payload(llm.calls[0][0]) is None
         assert len(llm.calls[0][0]) == 3

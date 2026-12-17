@@ -22,19 +22,19 @@ class Settings(BaseSettings):
     app_name: str = "Петрович: стенд ассистента и аналитики"
     log_level: str = "INFO"
 
-    # P0 памяти: отдельное подтверждение личности. Клиенты подключаются после проверки контракта.
-    identity_enabled: bool = False
+    # Личная память включена по умолчанию; доступ требует подтверждённой личности.
+    identity_enabled: bool = True
     # P2: личные прозвища доступны только с отдельно подтверждённой личностью.
-    memory_aliases_enabled: bool = False
+    memory_aliases_enabled: bool = True
     # P3: типизированные личные настройки оформления, отдельно от прозвищ.
-    memory_preferences_enabled: bool = False
+    memory_preferences_enabled: bool = True
     # P4: отдельный durable API истории; v1 остаётся без серверной истории.
-    chat_v2_enabled: bool = False
-    memory_investigations_enabled: bool = False
-    memory_extraction_enabled: bool = False
+    chat_v2_enabled: bool = True
+    memory_investigations_enabled: bool = True
+    memory_extraction_enabled: bool = True
     chat_history_max_chars: int = Field(16000, ge=2000, le=64000)
-    # Без стабильного upstream UID нужен подтверждённый регламент управления реестром аккаунтов.
-    identity_account_lifecycle: Literal["unconfigured", "managed"] = "unconfigured"
+    # Штатный реестр — managed с rename/retire; явный unconfigured закрывает персональный API.
+    identity_account_lifecycle: Literal["unconfigured", "managed"] = "managed"
 
     # Какой провайдер отвечает за модель ассистента: openrouter или gigachat (через шлюз gigachat_gateway). Переключение —
     # эта настройка и перезапуск compose. Режимы не подменяют друг друга автоматически: иначе данные могли бы незаметно
