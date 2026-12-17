@@ -58,7 +58,7 @@ private fun noteLabel(status: String): String = when (status) {
 fun AssistantIdentitySection(settings: AppSettings) {
     val identity = ServiceLocator.assistantIdentity
     val scope = rememberCoroutineScope()
-    var status by remember(settings.identityGeneration) { mutableStateOf("Для памяти достаточно войти в приложение и включить сохранение разговоров на сервере.") }
+    var status by remember(settings.identityGeneration) { mutableStateOf("Память использует аккаунт приложения. Предложения из переписки включаются отдельно.") }
     var entries by remember(settings.identityGeneration) { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
     val clipboard = LocalClipboardManager.current
     var extractionAvailable by remember(settings.identityGeneration) { mutableStateOf(false) }

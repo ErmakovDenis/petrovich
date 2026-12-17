@@ -278,3 +278,62 @@ def test_app_and_bot_share_feed_scope(fakes, make_client):
         notices = outbox(client)["notices"]
         assert {n["anomaly"]["id"] for n in notices} <= {DRAIN, TOWING}
         assert not any(n["anomaly"]["id"].startswith("rule|") for n in notices)
+
+
+def test_single_check_prefers_feed_to_rules(fakes, make_client, monkeypatch):
+    feed_on(fakes)
+    with make_client(settings()) as client:
+        async def no_telemetry(*args, **kwargs):
+            raise AssertionError("Готовым инцидентам не нужна сырая телеметрия")
+
+        monkeypatch.setattr(client.app.state.telemetry_service, "telemetry", no_telemetry)
+        response = client.post("/v1/anomalies/check", headers=AUTH, json={
+            "vehicleId": "veh-2", "from": "2026-09-16T06:00:00",
+            "to": "2026-09-16T12:00:00", "utcOffsetMinutes": OFFSET,
+        })
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert [a["id"] for a in data["anomalies"]] == ["api|towing|27914"]
+        assert data["anomalies"][0]["severity"] == "WARNING"
+        assert data["rulesAnomalies"] == 0
+        assert data["modelsReady"] is True
+        assert fakes.state.analytics_requests == []
+
+
+def test_empty_feed_does_not_run_rules_for_single_check(fakes, make_client):
+    fakes.state.petrovich_ai = "empty"
+    with make_client(settings()) as client:
+        response = client.post("/v1/anomalies/check", headers=AUTH, json={
+            "vehicleId": "veh-2", "from": "2026-09-16T06:00:00",
+            "to": "2026-09-16T12:00:00", "utcOffsetMinutes": OFFSET,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["anomalies"] == []
+        assert response.json()["modelsReady"] is True
+        assert fakes.state.analytics_requests == []
+
+
+def test_assistant_check_prefers_feed(fakes, make_client):
+    from .test_anomalies_check import run_check
+
+    feed_on(fakes)
+    with make_client(settings()) as client:
+        data = run_check(client, {"vehicle_id": "veh-2", "from": "2026-09-16T06:00:00",
+                                  "to": "2026-09-16T12:00:00"})
+        assert data["outcome"] == "anomalies_found"
+        assert data["total"] == 1 and data["rulesAnomalies"] == 0
+        assert data["anomalies"][0]["source"] == "API Петрович AI"
+        assert fakes.state.analytics_requests == []
+
+
+def test_scan_includes_previous_utc_date_and_excludes_synthetic(fakes, make_client):
+    feed_on(fakes)
+    event = {**PETROVICH_AI_EVENTS[0], "started_at": "2026-09-15T23:10:00+00:00",
+             "ended_at": None}
+    fakes.state.petrovich_ai_events = [event, {**event, "id": 999, "is_synthetic": True,
+                                             "started_at": "2026-09-15T23:20:00+00:00"}]
+    with make_client(settings()) as client:
+        data = scan(client, frm="2026-09-16T03:00:00", to="2026-09-16T05:00:00")
+        anomalies = [a for result in data["results"] for a in result["anomalies"]]
+        assert len(anomalies) == 1
+        assert anomalies[0]["eventTime"] == "2026-09-16T04:10"

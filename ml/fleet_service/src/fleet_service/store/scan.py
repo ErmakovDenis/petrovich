@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 _EPOCH = datetime(1970, 1, 1)
 
 # События ленты «Petrovich AI» по id машины: (аномалия, начало эпизода местное, конец эпизода местное).
-FeedEvents = dict[str, list[tuple[Anomaly, datetime, datetime]]]
+FeedEvents = dict[str, list[tuple[Anomaly, datetime, datetime, dict]]]
 
 
 class ImportTooLarge(ValueError):
@@ -101,7 +101,7 @@ class ScanService:
     ) -> VehicleScan:
         """Проверка одной машины за период, уже выровненный canonical_period, с сохранением результата."""
         result = await self._checks.check(
-            session, schema_id, vehicle_id, from_, to, utc_offset_minutes, bucket=self.bucket
+            session, schema_id, vehicle_id, from_, to, utc_offset_minutes, bucket=self.bucket, prefer_feed=False
         )
         detections = []
         for a in result.response.anomalies:
@@ -273,14 +273,18 @@ class ScanService:
 
     async def ai_events(
         self, from_c: datetime, to_c: datetime, utc_offset_minutes: int, vehicles: list[Vehicle],
-    ) -> dict[str, list[tuple[Anomaly, datetime, datetime]]] | None:
+    ) -> dict[str, list[tuple[Anomaly, datetime, datetime, dict]]] | None:
         """События ленты «Petrovich AI» за окно, по id машин схемы; None — лента недоступна (вызывающий
         выбирает кэш API или правила по fallback_rules). События с началом вне окна и машины, не найденные
         в схеме, пропускаются. HTTP к API 1 курса — один на даты (кэш), фильтр машин — per-schema."""
-        events = await self._ai_raw_events(from_c.date(), to_c.date())
+        shift = timedelta(minutes=utc_offset_minutes)
+        events = await self._ai_raw_events(
+            min(from_c.date(), (from_c - shift).date()),
+            max(to_c.date(), (to_c - shift).date()),
+        )
         if events is None:
             return None
-        by_vehicle: dict[str, list[tuple[Anomaly, datetime, datetime]]] = {}
+        by_vehicle: dict[str, list[tuple[Anomaly, datetime, datetime, dict]]] = {}
         for raw in events:
             vehicle = match_vehicle(
                 str(raw.get("vehicle") or ""), vehicles, plate=raw.get("plate") if isinstance(raw.get("plate"), str) else None,
@@ -295,17 +299,17 @@ class ScanService:
             _, start, _ = mapped
             if not from_c <= start <= to_c:
                 continue
-            by_vehicle.setdefault(vehicle.id, []).append(mapped)
+            by_vehicle.setdefault(vehicle.id, []).append((*mapped, raw))
         return by_vehicle
 
     async def scan_vehicle_feed(
-        self, schema_id: str, vehicle_id: str, events: list[tuple[Anomaly, datetime, datetime]],
+        self, schema_id: str, vehicle_id: str, events: list[tuple[Anomaly, datetime, datetime, dict]],
         utc_offset_minutes: int,
     ) -> VehicleScan:
         """Сохранение событий ленты одной машины — как scan_vehicle, но без проверки по правилам и аналитике."""
         detections = [
-            Detection(a, to_utc(start, utc_offset_minutes), to_utc(end, utc_offset_minutes))
-            for a, start, end in events
+            Detection(a, to_utc(start, utc_offset_minutes), to_utc(end, utc_offset_minutes), raw)
+            for a, start, end, raw in events
         ]
         saved = await self._store.save(schema_id, detections)
         records = {r.id: r for r, _ in saved}
@@ -320,7 +324,7 @@ class ScanService:
         )
 
     async def _scan_from_feed(
-        self, schema_id: str, feed: dict[str, list[tuple[Anomaly, datetime, datetime]]], ids: list[str],
+        self, schema_id: str, feed: dict[str, list[tuple[Anomaly, datetime, datetime, dict]]], ids: list[str],
         utc_offset_minutes: int,
     ) -> list[VehicleScan]:
         """Сохранение событий ленты по машинам; машины без событий — пустые результаты, чтобы ответ был как у

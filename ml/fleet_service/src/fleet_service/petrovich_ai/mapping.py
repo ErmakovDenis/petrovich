@@ -37,7 +37,7 @@ _KIND_CATEGORY = {
     "telemetry_gap": MetricCategory.POWER,
 }
 
-_SEVERITY = {"high": Severity.CRITICAL, "med": Severity.WARNING}
+_SEVERITY = {"high": Severity.CRITICAL, "medium": Severity.WARNING, "med": Severity.WARNING}
 
 
 def _vehicle_plates(vehicle: Vehicle) -> set[str]:
@@ -135,7 +135,7 @@ def to_anomaly(event: dict, vehicle: Vehicle, utc_offset_minutes: int) -> tuple[
         parameter_name=kind,
         parameter_caption=title,
         event_time=f"{start_local:%Y-%m-%dT%H:%M:%S}",
-        detected_at=int(started.timestamp() * 1000),
+        detected_at=int(started.replace(tzinfo=UTC).timestamp() * 1000),
         severity=_SEVERITY.get(str(event.get("severity") or ""), Severity.INFO),
         title=title,
         description=f"{title}, начало {start_local:%d.%m %H:%M}" + (f" ({'; '.join(details)})" if details else ""),

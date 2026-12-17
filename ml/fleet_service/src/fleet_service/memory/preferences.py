@@ -100,7 +100,7 @@ class PreferenceSnapshot:
     available: bool = True
 
     def extraction_allowed(self, *, worker_enabled: bool = False) -> bool:
-        # Будущий worker обязан перечитывать snapshot на момент обработки, а не доверять старому событию.
+        # Обработчик перечитывает согласие на момент обработки, а не доверяет старому событию.
         return self.available and worker_enabled and self.values.get("auto_extract_enabled") is True
 
 
@@ -191,7 +191,7 @@ class PreferenceService:
         return await self.memory.mutate_preference(principal, action, key, operation_id, value)
 
 
-def preference_reply(ctx: "ToolContext", reply: str) -> str:
+def preference_reply(ctx: "ToolContext", reply: str, *, extraction_enabled: bool = False) -> str:
     if ctx.preference_intent is None and not ctx.preference_results:
         return reply
     if ctx.principal is None:
@@ -206,7 +206,9 @@ def preference_reply(ctx: "ToolContext", reply: str) -> str:
             and ctx.preference_intent.key == "auto_extract_enabled"
             and ctx.preference_intent.value
         ):
-            return "Предпочтение сохранено. Автоматическое извлечение памяти на сервере пока не запущено."
+            if extraction_enabled:
+                return "Предложения памяти включены для новых сообщений в серверной истории. Каждую запись нужно подтвердить."
+            return "Согласие сохранено. Обработчик предложений памяти на сервере выключен."
         return "Предпочтение сохранено."
     if result.get("status") == "deleted":
         return "Предпочтение сброшено."

@@ -20,6 +20,7 @@ from .agent.loop import Agent
 from .agent.mail_tools import build_mail_tools
 from .agent.memory_tools import build_memory_tools
 from .agent.investigation_tools import build_investigation_tools
+from .agent.incident_tools import build_incident_review_tools
 from .memory.extraction import ExtractionRepository, ExtractionWorker
 from .agent.preference_tools import build_preference_tools
 from .agent.prompt import load_system_prompt
@@ -75,17 +76,18 @@ def build_tools(
     settings: Settings, telemetry: TelemetryService, checks: AnomalyCheckService, store: AnomalyRepository,
     emails: EmailService | None = None,
 ) -> ToolRegistry:
-    """Tools ассистента: телеметрия (шаг 2), проверка машины (шаг 3), хранилище аномалий и решений (шаг 4),
-    черновики писем (шаг 6; только если письма настроены и разрешены в запросе)."""
+    """Tools ассистента: чтение телеметрии и инцидентов команды аналитики, личная память,
+    черновики писем (только если письма настроены и разрешены в запросе)."""
     registry = ToolRegistry(max_result_chars=settings.tool_max_result_chars)
     memory = MemoryRepository(store) if (settings.memory_aliases_enabled or settings.memory_preferences_enabled) else None
     resolver = VehicleResolver(telemetry, memory if settings.memory_aliases_enabled else None)
     tools = [*build_fleet_tools(settings, telemetry, checks, resolver),
-             *build_store_tools(settings, telemetry, store, resolver)]
+             *build_store_tools(settings, telemetry, store, resolver),
+             *build_incident_review_tools(telemetry, store, resolver)]
     if memory is not None and settings.memory_aliases_enabled:
         tools += build_memory_tools(AliasService(memory, resolver), settings.tool_max_vehicles)
     if memory is not None and settings.memory_preferences_enabled:
-        tools += build_preference_tools(PreferenceService(memory))
+        tools += build_preference_tools(PreferenceService(memory), extraction_enabled=settings.memory_extraction_enabled)
     if settings.memory_investigations_enabled:
         tools += build_investigation_tools(settings, telemetry, store, resolver)
     if emails is not None:
@@ -159,13 +161,13 @@ def create_app(
         autograph = AutoGraphClient(settings, client, autograph_limit, breakers["autograph"], metrics)
         telemetry = TelemetryService(settings, autograph, metrics=metrics)
         analytics = AnalyticsClient(settings, client, predictive_limit, breakers["predictive"], metrics)
-        checks = AnomalyCheckService(settings, telemetry, analytics)
+        ai = PetrovichAiClient(settings, client)
         store = build_store(settings)
+        checks = AnomalyCheckService(settings, telemetry, analytics, ai, store)
         app.state.identity = IdentityService(IdentityRepository(store), autograph, settings.autograph_base_url)
         app.state.identity_rate = TokenBuckets(rate_per_minute=5, burst=5)
         app.state.telegram_identity = TelegramIdentityService(store, autograph, settings.autograph_base_url, box)
         access = AccessRepository(store, box)
-        ai = PetrovichAiClient(settings, client)
         scans = ScanService(settings, telemetry, checks, store, ai)
         background = BackgroundScanner(settings, telemetry, autograph, scans, store, access, app.state.limits)
         emails = EmailService(settings, recipients, SmtpSender(settings), store) if recipients is not None else None

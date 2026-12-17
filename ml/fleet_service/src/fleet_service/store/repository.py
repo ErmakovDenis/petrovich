@@ -53,6 +53,8 @@ class Detection:
     anomaly: Anomaly
     start_utc: datetime
     end_utc: datetime
+    # Полный исходный ответ события аналитики; не содержит локальных решений.
+    source_event: dict | None = None
 
 
 def to_utc(local: datetime, utc_offset_minutes: int) -> datetime:
@@ -143,6 +145,7 @@ class AnomalyFilter:
     severities: Collection[str] = ()
     kind: str | None = None
     status: str | None = None
+    review_stage: str | None = None
     # Найдено впервые не раньше этого момента, epoch millis (уведомления в Telegram).
     detected_from_ms: int | None = None
     # Подписка чата Telegram: без этих типов событий.
@@ -201,6 +204,10 @@ class AnomalyRepository:
     def _save_one(self, conn: Connection, schema_id: str, d: Detection, at: int) -> tuple[Record, bool]:
         a = d.anomaly
         sid = stand_id(a, d.start_utc)
+        if d.source_event is not None:
+            from .incidents import save_source
+            row, created = save_source(conn, schema_id, d, at, sid)
+            return Record.of(row), created
         kind = kind_of(a.id)
         exact = conn.execute(select(A).where(A.c.schema_id == schema_id, A.c.id == sid)).first()
         span = max(self._drop_cooldown, 2 * self._bucket)
@@ -372,6 +379,15 @@ class AnomalyRepository:
             conditions.append(A.c.start_utc <= f.to_utc)
         if f.kind:
             conditions.append(A.c.kind == f.kind)
+        if f.review_stage is not None:
+            from sqlalchemy import or_, false
+            from .db import incident_workflows as W
+            present = exists().where(W.c.schema_id == A.c.schema_id, W.c.anomaly_id == A.c.id)
+            staged = exists().where(W.c.schema_id == A.c.schema_id, W.c.anomaly_id == A.c.id,
+                                     W.c.stage == f.review_stage)
+            fallback = (A.c.resolution.is_(None) if f.review_stage == "new" else
+                        A.c.resolution.is_not(None) if f.review_stage == "closed" else false())
+            conditions.append(or_(staged, and_(~present, fallback)))
         if f.severities:
             conditions.append(A.c.severity.in_(list(f.severities)))
         if f.detected_from_ms is not None:
@@ -484,8 +500,12 @@ class AnomalyRepository:
                 "resolved_at": at if value is not None else None,
             }
             conn.execute(update(A).where(A.c.schema_id == schema_id, A.c.id == anomaly_id).values(**changes))
-            conn.execute(insert(D).values(schema_id=schema_id, anomaly_id=anomaly_id, resolution=value, reason=reason,
-                                          user_name=user_name, decided_at=at, origin=origin))
+            decision_id = conn.execute(insert(D).values(
+                schema_id=schema_id, anomaly_id=anomaly_id, resolution=value, reason=reason,
+                user_name=user_name, decided_at=at, origin=origin,
+            )).inserted_primary_key[0]
+            from .incidents import record_resolution
+            record_resolution(conn, old, value, reason, user_name, origin, decision_id, at)
             return replace(old, **changes), True
 
         return await self.run(work, write=True)
@@ -522,7 +542,7 @@ class AnomalyRepository:
                     return 0
                 conditions.append(A.c.vehicle_id.in_(ids_list))
             rows = conn.execute(
-                select(A.c.id).where(and_(*conditions)).order_by(A.c.start_utc).limit(limit)
+                select(A).where(and_(*conditions)).order_by(A.c.start_utc).limit(limit)
             ).all()
             ids = [r.id for r in rows]
             if not ids:
@@ -535,21 +555,14 @@ class AnomalyRepository:
                     resolved_at=at,
                 )
             )
-            conn.execute(
-                insert(D),
-                [
-                    {
-                        "schema_id": schema_id,
-                        "anomaly_id": anomaly_id,
-                        "resolution": resolution.value,
-                        "reason": reason,
-                        "user_name": user_name,
-                        "decided_at": at,
-                        "origin": origin,
-                    }
-                    for anomaly_id in ids
-                ],
-            )
+            from .incidents import record_resolution
+            for row in rows:
+                decision_id = conn.execute(insert(D).values(
+                    schema_id=schema_id, anomaly_id=row.id, resolution=resolution.value,
+                    reason=reason, user_name=user_name, decided_at=at, origin=origin,
+                )).inserted_primary_key[0]
+                record_resolution(conn, row, resolution.value, reason, user_name, origin,
+                                  decision_id, at, stage="closed")
             return len(ids)
 
         return await self.run(work, write=True)
@@ -561,8 +574,15 @@ class AnomalyRepository:
         border = now_utc - self._retention
 
         def work(conn: Connection) -> int:
-            removed = conn.execute(delete(A).where(A.c.end_utc < border)).rowcount
-            conn.execute(delete(D).where(~exists().where(A.c.schema_id == D.c.schema_id, A.c.id == D.c.anomaly_id)))
+            from .db import investigation_notes as N, incident_workflows as W
+            # API-события и любая история разбора хранятся бессрочно.
+            reviewed = exists().where(D.c.schema_id == A.c.schema_id, D.c.anomaly_id == A.c.id)
+            noted = exists().where(N.c.tenant_id == A.c.schema_id, N.c.anomaly_id == A.c.id,
+                                   N.c.deleted_at.is_(None))
+            workflow = exists().where(W.c.schema_id == A.c.schema_id, W.c.anomaly_id == A.c.id)
+            removed = conn.execute(delete(A).where(
+                A.c.end_utc < border, ~A.c.id.startswith("api|"), ~reviewed, ~noted, ~workflow,
+            )).rowcount
             return removed
 
         return await self.run(work, write=True)

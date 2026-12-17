@@ -123,10 +123,10 @@ def test_anomaly_context_stays_system_and_first(fakes):
     settings = settings_for()
     gateway = gateway_for(fakes)
     app = create_app(settings, http=httpx.AsyncClient(transport=Hosts(gateway, fakes)))
-    anomaly = {"id": "rule|overheat|veh-2|TemperatureCOOL|2026-09-16T06:30", "vehicleId": "veh-2",
+    anomaly = {"id": "api|fuel_drain|101", "vehicleId": "veh-2",
                "vehicleName": "Урал NEXT А001АА", "category": "ENGINE", "parameterName": "TemperatureCOOL",
                "parameterCaption": "Т ОЖ", "eventTime": "2026-09-16T06:30:00", "detectedAt": 1788000000000,
-               "severity": "CRITICAL", "title": "Перегрев", "description": "108 °C", "value": 108.0, "source": "Правила"}
+               "severity": "CRITICAL", "title": "Перегрев", "description": "108 °C", "value": 108.0, "source": "API команды аналитики"}
     with TestClient(app, raise_server_exceptions=False) as client:
         r = client.post("/v1/chat", json=ask("Что решили?", anomaly=anomaly), headers=AUTH)
     assert r.status_code == 200, r.text

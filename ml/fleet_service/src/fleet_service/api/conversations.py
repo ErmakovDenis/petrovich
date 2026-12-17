@@ -321,6 +321,7 @@ async def chat(body: DurableChatRequest, request: Request, response: Response, u
                     journal=journal,
                     user_message=body.content,
                     operation_id=turn["id"],
+                    anomaly_id=body.anomaly_id,
                     read_only_recovery=bool(calls),
                     alias_intent=alias_intent(body.content) if settings.memory_aliases_enabled else None,
                     preference_intent=(
@@ -388,7 +389,7 @@ async def chat(body: DurableChatRequest, request: Request, response: Response, u
                 state.limits.chat_rate.take(key)
                 async with state.limits.chat.slot():
                     result = await state.agent.run(prompt, ctx)
-                reply = preference_reply(ctx, memory_reply(ctx, result.reply))
+                reply = preference_reply(ctx, memory_reply(ctx, result.reply), extraction_enabled=settings.memory_extraction_enabled)
                 if ctx.drafts:
                     reply = "Черновики писем подготовлены и ждут отдельного подтверждения пользователя."
                 if settings.llm_reserve_degraded and "reserve" in scope.routes:

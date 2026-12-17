@@ -61,7 +61,7 @@ class PetrovichAiClient:
         """Страницы ленты с текущей сессией; при 401 — один повторный вход и запрос заново.
         Вызывать под self._lock."""
         items = await self._fetch(date_from, date_to)
-        if items is not None:
+        if items is not None or self._session is not None:
             return items
         # Сессия истекла между проверкой и запросом (или отозвана): входим заново, повторяем один раз.
         self._session = None
@@ -77,25 +77,31 @@ class PetrovichAiClient:
             resp = await self._http.get(
                 s.petrovich_ai_url.rstrip("/") + "/api/v1/anomaly-events",
                 params={"date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
-                        "limit": EVENTS_PAGE, "offset": offset},
-                cookies={"petrovich_session": self._session or ""},
+                        "limit": EVENTS_PAGE, "offset": offset, "synthetic": "exclude"},
+                headers={"Cookie": f"petrovich_session={self._session or ''}"},
                 timeout=s.petrovich_ai_timeout_seconds,
             )
             if resp.status_code == 401:
                 log.warning("petrovich ai: сессия ленты отклонена (401)")
+                self._session = None
                 return None
             if resp.status_code != 200:
                 log.warning("petrovich ai: лента событий ответила %d", resp.status_code)
                 return None
             data = resp.json()
-            page, total = data.get("items"), data.get("total")
-            if not isinstance(page, list) or not isinstance(total, int):
+            page = data.get("items") if isinstance(data, dict) else None
+            total = data.get("total") if isinstance(data, dict) else None
+            if (not isinstance(page, list) or type(total) is not int or total < 0
+                    or any(not isinstance(item, dict) for item in page)):
                 log.warning("petrovich ai: ответ ленты не по контракту")
                 return None
             items += page
             offset += len(page)
-            if offset >= total or not page or offset >= EVENTS_MAX:
+            if offset >= total:
                 return items
+            if not page or offset >= EVENTS_MAX:
+                log.warning("petrovich ai: лента получена не полностью (%d из %d)", offset, total)
+                return None
 
     async def _login(self) -> bool:
         """Вход по логину/паролю; False — креды не приняты или сервис не ответил (проверка уходит в резерв)."""

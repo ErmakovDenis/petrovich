@@ -4,6 +4,11 @@
 
 Конфиг: корневой [`codemagic.yaml`](../codemagic.yaml).
 
+Сверка исходников 14.12.2026: workflow и клиент существуют, но состояние подписи,
+Codemagic, App Store Connect и успешные загрузки не проверялись. Чекбоксы ниже —
+список для внешней приёмки, а не доказательство отсутствия выполненных настроек.
+См. [текущее состояние проекта](../ml/docs/current-status.md).
+
 ## Одноразово (Apple + Codemagic)
 
 ### Apple Developer Program
@@ -72,7 +77,8 @@ git push origin feature/ios-app
   используют пустые entitlements для локальной установки с Personal Team.
 - [ ] Privacy strings в Info.plist (микрофон / речь — заготовки уже есть)
 - [ ] `STAND_URL` / `AUTOGRAPH_BASE_URL` для прод
-- [ ] APNs key на стенде `fleet_service` (когда понадобится push)
+- [ ] Реализовать API регистрации push-токена и отправитель APNs в `fleet_service`,
+  настроить APNs key и проверить доставку на устройстве
 
 ### Чеклист паритета с Android
 
@@ -92,5 +98,7 @@ cd ios && xcodegen generate
 ## Известные отличия от Android
 
 - Без Mac нет live-отладки как у `adb logcat`; краши — через TestFlight/ASC + dSYM из артефактов Codemagic.
-- BGTask слабее WorkManager — основной канал событий: push со стенда.
-- Ручка `v1/devices/push-token` на стенде может отсутствовать — клиент уже вызывает её.
+- BGTask слабее WorkManager. Серверный push — планируемый канал событий;
+  сейчас APNs отключён, доставку push со стенда считать готовой нельзя.
+- По исходникам на 14.12.2026 маршрут `v1/devices/push-token` и отправитель APNs
+  на стенде отсутствуют; клиентский вызов реализован. APNs отключён в Debug и Release.

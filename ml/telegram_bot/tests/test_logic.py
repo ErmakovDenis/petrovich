@@ -205,7 +205,7 @@ def stand():
 
 @pytest.fixture
 def bot(stand):
-    return Petrovich(stand, Refs(":memory:"), clock=lambda: NOW_UTC)
+    return Petrovich(stand, Refs(":memory:"), clock=lambda: NOW_UTC, server_history=False)
 
 
 def run(coro):

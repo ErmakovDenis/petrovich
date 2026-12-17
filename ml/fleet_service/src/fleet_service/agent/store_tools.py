@@ -11,7 +11,7 @@ from typing import Any
 from ..config import Settings
 from ..memory.resolver import VehicleResolver
 from ..schemas.contract import Severity
-from ..schemas.store import Resolution, feed_list_filters
+from ..store.incidents import IncidentReviews, STAGES
 from ..store.repository import STATUSES, AnomalyFilter, AnomalyRepository, Record, to_utc
 from ..telemetry.service import TelemetryService
 from .fleet_tools import _TIME, period_args
@@ -53,6 +53,7 @@ def _item(r: Record, ctx: ToolContext, full: bool = False) -> dict[str, Any]:
 def build_store_tools(settings: Settings, service: TelemetryService, store: AnomalyRepository,
                       resolver: VehicleResolver | None = None) -> list[Tool]:
     resolver = resolver or VehicleResolver(service)
+    reviews = IncidentReviews(store)
     async def list_anomalies(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         from_, to = period_args(args, ctx)
         visible = [v.id for v in await resolver.vehicles(ctx)]
@@ -66,35 +67,38 @@ def build_store_tools(settings: Settings, service: TelemetryService, store: Anom
         status = str(args.get("status") or "").strip() or None
         if status is not None and status not in STATUSES:
             raise ValueError(f"status: допустимо {', '.join(STATUSES)}")
-        feed_source, _, _ = await store.feed_state(ctx.schema_id)
-        empty, id_prefix, exclude_id_prefix = feed_list_filters(feed_source)
+        stage = args.get("stage")
+        if stage is not None and stage not in STAGES:
+            raise ValueError("Недопустимый этап разбора")
+        _, api_updated_at, _ = await store.feed_state(ctx.schema_id)
         last_scan = await store.last_scan(ctx.schema_id)
-        if empty:
-            return {
-                "period": {"from": from_.strftime(_TIME), "to": to.strftime(_TIME)},
-                "total": 0, "anomalies": [], "truncated": False, "lastScanAt": _local(last_scan, ctx),
-                "message": "Антифрод сейчас недоступен, кэша ленты нет — список пуст.",
-            }
         f = AnomalyFilter(
             vehicle_ids=visible, from_utc=to_utc(from_, ctx.utc_offset_minutes),
             to_utc=to_utc(to, ctx.utc_offset_minutes), vehicle_id=vehicle_id, severities=severities, status=status,
-            id_prefix=id_prefix, exclude_id_prefix=exclude_id_prefix,
+            id_prefix="api|", review_stage=stage,
         )
         limit = settings.tool_max_anomalies
         total, records = await store.query(ctx.schema_id, f, limit)
+        review_states = await reviews.summaries(ctx.schema_id, records)
         result: dict[str, Any] = {
             "period": {"from": from_.strftime(_TIME), "to": to.strftime(_TIME)},
             "total": total,
-            "anomalies": [_item(r, ctx) for r in records],
+            "anomalies": [dict(_item(r, ctx), review=review_states[r.id]) for r in records],
             "truncated": total > len(records),
             "lastScanAt": _local(last_scan, ctx),
+            "source": "analytics_api_cache",
+            "apiUpdatedAt": _local(api_updated_at, ctx),
         }
-        if last_scan is None:
+        if api_updated_at is None:
             result["message"] = (
-                "Проверок с сохранением по этой схеме ещё не было: пустой список не означает, что аномалий нет."
+                "Сохранённая лента команды аналитики ещё не загружалась: пустой список не означает, что аномалий нет. "
+                "Для чтения API используйте check_vehicle."
             )
         elif total == 0:
-            result["message"] = "В хранилище за этот период аномалий нет (с учётом фильтров)."
+            result["message"] = (
+                "В кэше API команды аналитики за этот период инцидентов нет (с учётом фильтров); "
+                "актуальную ленту можно прочитать через check_vehicle."
+            )
         return result
 
     async def get_anomaly(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
@@ -103,10 +107,15 @@ def build_store_tools(settings: Settings, service: TelemetryService, store: Anom
             raise ValueError("не указан id")
         visible = {v.id for v in await resolver.vehicles(ctx)}
         record = await store.get(ctx.schema_id, anomaly_id, visible)
-        if record is None:
+        if record is None or not record.id.startswith("api|"):
             raise ValueError("аномалия не найдена в хранилище или недоступна этому пользователю")
         history = await store.history(ctx.schema_id, anomaly_id)
+        local = await reviews.get(ctx.schema_id, anomaly_id, visible, limit=10)
         return {
+            "review": local["review"],
+            "reviewHistory": local["history"],
+            "reviewHistoryTotal": local["historyTotal"],
+            "originals": local["originals"],
             "anomaly": _item(record, ctx, full=True),
             "decisions": [
                 {"status": _RESOLUTION.get(d.resolution.value if d.resolution else None),
@@ -117,51 +126,17 @@ def build_store_tools(settings: Settings, service: TelemetryService, store: Anom
             ],
         }
 
-    async def archive_anomalies(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
-        """Массово закрыть открытые события старше N суток — только по явной просьбе пользователя."""
-        days_raw = args.get("older_than_days", 7)
-        try:
-            days = int(days_raw)
-        except (TypeError, ValueError) as e:
-            raise ValueError("older_than_days: целое число суток") from e
-        if days < 1 or days > 365:
-            raise ValueError("older_than_days: от 1 до 365")
-        now_local = datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=ctx.utc_offset_minutes)
-        before = (now_local - timedelta(days=days)).replace(second=0, microsecond=0)
-        visible = [v.id for v in await resolver.vehicles(ctx)]
-        vehicle = str(args.get("vehicle_id") or "").strip()
-        if vehicle:
-            scoped = [await resolver.resolve(ctx, vehicle)]
-        else:
-            scoped = visible
-        closed = await store.archive_open(
-            ctx.schema_id,
-            before_utc=to_utc(before, ctx.utc_offset_minutes),
-            vehicle_ids=scoped,
-            resolution=Resolution.CONFIRMED,
-            reason=None,
-            user_name=ctx.user_name,
-        )
-        return {
-            "closed": closed,
-            "olderThanDays": days,
-            "before": before.strftime(_TIME),
-            "message": (
-                f"Закрыто {closed} открытых событий старше {days} сут." if closed
-                else f"Открытых событий старше {days} сут. не было."
-            ),
-        }
-
     return [
         Tool(
             name="list_anomalies",
-            description="Сохранённые на стенде аномалии машин пользователя (лента уведомлений) за период и решения "
+            description="Кэш инцидентов API команды аналитики по доступным машинам за период и наши локальные решения "
             "по ним. Фильтры: vehicle_id, severity (CRITICAL, WARNING, INFO), status: open — ждут решения, "
             "resolved — разобраны, confirmed — подтверждены, false_alarm — ложная тревога. Период — местное время, "
             "по умолчанию последние 24 часа; в выборку попадают события, эпизод которых пересекается с периодом. "
             f"Возвращает не больше {settings.tool_max_anomalies} записей, сначала новые; total — сколько всего. "
-            "lastScanAt — время последней проверки с сохранением: если её не было, пустой список не значит, что "
-            "аномалий нет.",
+            "source=analytics_api_cache — сохранённые события API, apiUpdatedAt — время обновления API. "
+            "Данные правил и локальных моделей не возвращаются; пустой кэш не означает отсутствия инцидентов. "
+            "Для актуального чтения API используй check_vehicle.",
             parameters={
                 "type": "object",
                 "properties": {
@@ -170,7 +145,8 @@ def build_store_tools(settings: Settings, service: TelemetryService, store: Anom
                     "vehicle_id": {"type": "string", "description": "ID, точное имя, номер или личное прозвище машины (необязательно)"},
                     "severity": {"type": "array", "items": {"type": "string", "enum": ["CRITICAL", "WARNING", "INFO"]},
                                  "description": "Важность (необязательно)"},
-                    "status": {"type": "string", "enum": list(STATUSES), "description": "Статус разбора (необязательно)"},
+                    "status": {"type": "string", "enum": list(STATUSES), "description": "Результат решения (необязательно)"},
+                    "stage": {"type": "string", "enum": list(STAGES), "description": "Этап разбора отдельно от результата"},
                 },
             },
             handler=list_anomalies,
@@ -186,28 +162,5 @@ def build_store_tools(settings: Settings, service: TelemetryService, store: Anom
                 "required": ["id"],
             },
             handler=get_anomaly,
-        ),
-        Tool(
-            name="archive_anomalies",
-            description="Массово закрыть открытые (ещё не разобранные) события старше N суток — они уходят во "
-            "вкладку «Закрыты» / архив. Вызывай только по явной просьбе пользователя («закрой старые», "
-            "«в архив старше недели»). По умолчанию older_than_days=7. Не используй для одного события — "
-            "для него нет отдельного tool закрытия из чата приложения; в Telegram решение принимают кнопками.",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "older_than_days": {
-                        "type": "integer",
-                        "description": "Сколько суток назад считать событие старым (1..365), по умолчанию 7",
-                    },
-                    "vehicle_id": {
-                        "type": "string",
-                        "description": "ID, имя, номер или прозвище машины — только её события (необязательно)",
-                    },
-                },
-            },
-            handler=archive_anomalies,
-            mutates=True,
-            log_arguments=False,
         ),
     ]

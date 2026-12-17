@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     data_path: str = "data/bot.db"
     # Сколько последних сообщений диалога передаётся ассистенту (история — в памяти бота, /new — сначала).
     history_max_messages: int = Field(20, ge=2)
-    chat_v2_enabled: bool = False
+    chat_v2_enabled: bool = True
     log_level: str = "INFO"
     # Прокси до api.telegram.org (HTTP/SOCKS5), например socks5://user:pass@host:port.
     # Пусто — напрямую. Нужен, если с сервера Telegram недоступен.

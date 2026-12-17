@@ -274,17 +274,17 @@ def test_archive_closes_old_open_anomalies(make_client):
         assert again.status_code == 200 and again.json()["closed"] == 0
 
 
-def test_archive_anomalies_tool(make_client):
+def test_archive_is_not_available_to_assistant(make_client):
     from fleet_service.agent.tools import ToolContext
 
     with make_client() as client:
         scan(client, "2026-09-16T06:00:00", "2026-09-16T12:00:00")
-        # older_than_days относительно «сейчас» — Sep 2026 давно в прошлом относительно даты стенда теста.
+        before = listing(client, status="open")["total"]
         registry = client.app.state.agent._tools
         ctx = ToolContext("valid-token", SCHEMA_ID, OFFSET)
-        out = json.loads(asyncio.run(registry.execute("archive_anomalies", '{"older_than_days": 1}', ctx)))
-    assert out["closed"] >= 1 and out["olderThanDays"] == 1
-    assert "Закрыто" in out["message"]
+        out = json.loads(client.portal.call(registry.execute, "archive_anomalies", '{"older_than_days": 1}', ctx))
+        assert "error" in out
+        assert listing(client, status="open")["total"] == before
 
 
 def test_list_filters_and_limit(make_client):
@@ -337,15 +337,18 @@ def test_store_survives_app_restart(make_client):
     assert next(a for a in stored["items"] if a["id"] == DRAIN_0630)["resolvedBy"] == "Петров"
 
 
-def test_retention_removes_old_events_and_their_decisions(make_client):
+def test_retention_preserves_review_history_and_removes_only_unreviewed_rules(make_client):
     with make_client() as client:
         scan(client, "2026-09-16T06:00:00", "2026-09-16T08:00:00")
         resolve(client, DRAIN_0630, "CONFIRMED")
         store = client.app.state.store
         removed = asyncio.run(store.purge(datetime(2026, 9, 16, 2, 0) + timedelta(days=180)))
-        assert removed == 1
-        assert [a["id"] for a in listing(client)["items"]] == ["rule|fuel_drain|veh-2|TankMainFuelDnVol|2026-09-16T02:30Z"]
-        assert asyncio.run(store.history(SCHEMA_ID, DRAIN_0630)) == []
+        assert removed == 0
+        assert len(listing(client)["items"]) == 2
+        assert len(asyncio.run(store.history(SCHEMA_ID, DRAIN_0630))) == 1
+        assert asyncio.run(store.purge(datetime(2036, 1, 1))) == 1
+        assert [a["id"] for a in listing(client)["items"]] == [DRAIN_0630]
+        assert len(asyncio.run(store.history(SCHEMA_ID, DRAIN_0630))) == 1
 
 
 # --- перенос решений с устройства ---
@@ -413,27 +416,38 @@ def test_import_size_limit(make_client):
 # --- ассистент ---
 
 def test_assistant_lists_anomalies_and_tells_decision(make_client, fakes):
-    with make_client() as client:
+    from .test_petrovich_ai_scan import feed_on, settings, TOWING
+
+    feed_on(fakes)
+    with make_client(settings()) as client:
         empty = client.post("/v1/chat", json=ask("Какие аномалии за сутки?"), headers=AUTH).json()["reply"]
         scan(client, "2026-09-16T06:00:00", "2026-09-16T08:00:00")
-        resolve(client, DRAIN_0630, "FALSE_ALARM", "Ошибка датчика", user="Петров")
-        decision = client.post("/v1/chat", json=ask("Что решили по этой аномалии?", anomalyId=DRAIN_0630),
+        resolve(client, TOWING, "FALSE_ALARM", "Ошибка датчика", user="Петров")
+        decision = client.post("/v1/chat", json=ask("Что решили по этой аномалии?", anomalyId=TOWING),
                                headers=AUTH).json()["reply"]
         missing = client.post("/v1/chat", json=ask("Что решили по этой аномалии?", anomalyId="rule|нет"),
                               headers=AUTH)
-    assert "Проверок с сохранением по этой схеме ещё не было" in empty
-    assert decision == "Урал NEXT А001АА, Слив топлива: ложная тревога (Ошибка датчика), решил Петров."
+    assert "Сохранённая лента команды аналитики ещё не загружалась" in empty
+    assert decision == "Урал NEXT А001АА, Буксировка: ложная тревога (Ошибка датчика), решил Петров."
     context = [m["content"] for m in fakes.state.llm_requests[-1]["messages"] if m["role"] == "system"]
     assert any("в хранилище стенда её нет" in c for c in context)
     assert missing.status_code == 200
 
 
-def test_list_anomalies_tool_counts_total_and_truncates(make_client):
+def test_list_anomalies_tool_counts_total_and_truncates(make_client, fakes):
     from fleet_service.agent.tools import ToolContext
+    from .test_petrovich_ai_scan import feed_on, settings
+    from .fakes import PETROVICH_AI_EVENTS
 
+    feed_on(fakes)
+    event = PETROVICH_AI_EVENTS[0]
+    fakes.state.petrovich_ai_events = [
+        {**event, "id": 100 + i, "started_at": f"2026-09-16T0{i + 1}:10:00Z", "ended_at": None}
+        for i in range(4)
+    ]
     llm = FakeLLM(tool_call("c1", "list_anomalies", '{"from": "2026-09-16T00:00", "to": "2026-09-16T12:00"}'),
                   text("готово"))
-    with make_client(test_settings(tool_max_anomalies=2), llm=llm) as client:
+    with make_client(settings(tool_max_anomalies=2), llm=llm) as client:
         scan(client, "2026-09-16T00:00:00", "2026-09-16T12:00:00", vehicles=None)
         r = client.post("/v1/chat", json=ask("Какие аномалии?"), headers=AUTH)
         assert r.status_code == 200
@@ -443,11 +457,11 @@ def test_list_anomalies_tool_counts_total_and_truncates(make_client):
                                               '"status": "open", "severity": ["CRITICAL"]}', ctx))
         bad = asyncio.run(registry.execute("list_anomalies", '{"status": "всё"}', ctx))
     data = json.loads(result)
-    assert data["total"] == 12 and len(data["anomalies"]) == 2 and data["truncated"] is True
-    assert data["anomalies"][0]["status"] == "ждёт решения" and data["lastScanAt"] is not None
+    assert data["total"] == 4 and len(data["anomalies"]) == 2 and data["truncated"] is True
+    assert data["anomalies"][0]["status"] == "ждёт решения" and data["apiUpdatedAt"] is not None
     assert "error" in json.loads(bad)
     tool_message = next(m for m in llm.calls[1][0] if m["role"] == "tool")
-    assert '"total": 12' in tool_message["content"]
+    assert '"total": 4' in tool_message["content"]
 
 
 # --- миграции ---
