@@ -321,6 +321,7 @@ async def chat(body: DurableChatRequest, request: Request, response: Response, u
                     journal=journal,
                     user_message=body.content,
                     operation_id=turn["id"],
+                    anomaly_id=body.anomaly_id,
                     read_only_recovery=bool(calls),
                     alias_intent=alias_intent(body.content) if settings.memory_aliases_enabled else None,
                     preference_intent=(

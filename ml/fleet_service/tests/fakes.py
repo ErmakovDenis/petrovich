@@ -95,7 +95,7 @@ PETROVICH_AI_EVENTS = [
      "volume_l": 42.5, "metric": 42.5, "metric_unit": "l",
      "producer_name": "fuel_drain_rules", "producer_version": "prototype-v3", "is_synthetic": False},
     {"id": 27914, "vehicle_id": 167, "vehicle": "Урал NEXT А001АА", "organization_id": 2, "organization": "Колонна 1",
-     "kind": "towing", "title": "towing", "severity": "med", "status": "new",
+     "kind": "towing", "title": "towing", "severity": "medium", "status": "new",
      "started_at": "2026-09-16T02:20:00+00:00", "ended_at": None,
      "volume_l": None, "metric": None, "metric_unit": None,
      "producer_name": "towing_rules", "producer_version": "prototype-v3", "is_synthetic": False},
@@ -330,9 +330,9 @@ def _scripted_reply(messages: list[dict]) -> dict:
             titles = ", ".join(sorted({a["title"] for a in last["anomalies"]}))
             text = f"{name}: найдено аномалий — {last['total']} ({titles})."
         elif last["outcome"] == "no_anomalies":
-            text = f"{name}: правила и аналитика нарушений не нашли."
+            text = f"{name}: API команды аналитики не вернул инцидентов за этот период."
         else:
-            text = f"{name}: по правилам нарушений нет, но предиктивная проверка недоступна."
+            text = f"{name}: API команды аналитики недоступен, получить инциденты не удалось."
         if last["outcome"] == "anomalies_found" and not last["predictiveCheckAvailable"]:
             text += " Предиктивная проверка недоступна."
         return {"role": "assistant", "content": text}
@@ -623,6 +623,11 @@ def create_fakes() -> FastAPI:
         if mode == "down":
             return JSONResponse({"detail": "Internal Server Error"}, status_code=500)
         items = list(app.state.petrovich_ai_events) if mode == "ok" else []
+        if request.query_params.get("synthetic") == "exclude":
+            items = [item for item in items if not item.get("is_synthetic")]
+        date_from = request.query_params.get("date_from", "")
+        date_to = request.query_params.get("date_to", "9999-12-31")
+        items = [item for item in items if date_from <= item["started_at"][:10] <= date_to]
         offset = int(request.query_params.get("offset", 0))
         limit = int(request.query_params.get("limit", 200))
         return JSONResponse({"total": len(items), "items": items[offset:offset + limit]})

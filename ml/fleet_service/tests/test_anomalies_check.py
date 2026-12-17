@@ -164,20 +164,27 @@ def run_check(client: TestClient, args: dict) -> dict:
 
 
 def test_tool_outcomes(make_client, fakes):
+    from .test_petrovich_ai_scan import feed_on, settings
+    from .fakes import PETROVICH_AI_EVENTS
+
     args = {"from": "2026-09-16T06:00", "to": "2026-09-16T12:00"}
-    with make_client(test_settings(tool_max_anomalies=2)) as client:
-        found = run_check(client, {"vehicle_id": "veh-2", **args})
+    feed_on(fakes)
+    event = PETROVICH_AI_EVENTS[0]
+    fakes.state.petrovich_ai_events = [event, {**event, "id": 999, "started_at": "2026-09-16T02:10:00Z"}]
+    with make_client(settings(tool_max_anomalies=1)) as client:
+        found = run_check(client, {"vehicle_id": "veh-1", **args})
+        none = run_check(client, {"vehicle_id": "veh-2", **args})
+        fakes.state.petrovich_ai = "down"
         unavailable = run_check(client, {"vehicle_id": "veh-1", **args})
-        fakes.state.analytics = "ready"
-        none = run_check(client, {"vehicle_id": "veh-1", **args})
-    assert found["outcome"] == "anomalies_found" and found["total"] == 6 and found["truncated"] is True
-    assert [a["type"] for a in found["anomalies"]] == ["fuel_drain", "fuel_drain"]
-    assert found["predictiveCheckAvailable"] is False and "только по правилам" in found["message"]
+    assert found["outcome"] == "anomalies_found" and found["total"] == 2 and found["truncated"] is True
+    assert found["source"] == "analytics_api" and found["rulesAnomalies"] == 0
+    assert found["predictiveCheckAvailable"] is True
     assert unavailable["outcome"] == "analytics_unavailable" and unavailable["total"] == 0
-    assert unavailable["predictiveCheckAvailable"] is False
-    assert "модель не загружена" in unavailable["message"]
+    assert unavailable["rulesAnomalies"] == 0
+    assert "API команды аналитики недоступен" in unavailable["message"]
     assert "не означает, что нарушений нет" in unavailable["message"]
-    assert none["outcome"] == "no_anomalies" and none["predictiveCheckAvailable"] is True and "message" not in none
+    assert none["outcome"] == "no_anomalies" and none["predictiveCheckAvailable"] is True
+    assert fakes.state.analytics_requests == []
 
 
 def test_anomaly_kind_tolerates_foreign_id_format():
@@ -187,19 +194,22 @@ def test_anomaly_kind_tolerates_foreign_id_format():
     assert _kind("3f1c2a9e-uuid-без-разделителей") == ""
 
 
-# Период по умолчанию — последние сутки от текущего времени: число часовых эпизодов слива veh-2 (24 или 25)
-# зависит от минуты запуска теста.
 @pytest.mark.parametrize("mode, question, reply", [
-    ("not_ready", "Есть ли аномалии у Урал за сутки?",
-     r"Урал NEXT А001АА: найдено аномалий — 2[45] \(Слив топлива\)\. Предиктивная проверка недоступна\."),
-    ("ready", "Проверь FAW на нарушения", r"FAW №1: правила и аналитика нарушений не нашли\."),
-    ("not_ready", "Проверь FAW на нарушения", r"FAW №1: по правилам нарушений нет, но предиктивная проверка недоступна\."),
+    ("ok", "Есть ли аномалии у Урал за сутки?", "Урал NEXT А001АА: найдено аномалий — 1 (Буксировка)."),
+    ("empty", "Проверь FAW на нарушения", "FAW №1: API команды аналитики не вернул инцидентов за этот период."),
+    ("down", "Проверь FAW на нарушения", "FAW №1: API команды аналитики недоступен, получить инциденты не удалось."),
 ])
-def test_assistant_distinguishes_three_outcomes(make_client, fakes, mode, question, reply):
-    fakes.state.analytics = mode
-    with make_client() as client:
+def test_assistant_distinguishes_three_outcomes(make_client, fakes, monkeypatch, mode, question, reply):
+    from datetime import datetime
+    from .test_petrovich_ai_scan import feed_on, settings
+
+    monkeypatch.setattr("fleet_service.agent.fleet_tools.local_now", lambda ctx: datetime(2026, 9, 16, 12))
+    feed_on(fakes)
+    fakes.state.petrovich_ai = mode
+    with make_client(settings()) as client:
         r = client.post("/v1/chat", json=ask(question), headers=AUTH)
     assert r.status_code == 200
-    assert re.fullmatch(reply, r.json()["reply"]), r.json()["reply"]
+    assert r.json()["reply"] == reply
+    assert fakes.state.analytics_requests == []
     called = [c["function"]["name"] for m in fakes.state.llm_requests[-1]["messages"] for c in m.get("tool_calls") or []]
     assert called == ["list_vehicles", "check_vehicle"]

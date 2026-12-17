@@ -41,6 +41,8 @@ class ToolContext:
     read_only_recovery: bool = False
     user_message: str = field(default="", repr=False)
     operation_id: str = ""
+    anomaly_id: str | None = None
+    incident_review_conflicts: set[str] = field(default_factory=set, repr=False)
 
 
 ToolHandler = Callable[[dict[str, Any], ToolContext], Awaitable[Any]]

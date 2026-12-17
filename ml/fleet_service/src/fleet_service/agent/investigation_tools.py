@@ -18,6 +18,7 @@ class InvestigationQuery(BaseModel):
     to: str | None = Field(default=None, max_length=32)
     vehicle_id: str | None = Field(default=None, max_length=512)
     kind: str | None = Field(default=None, max_length=64)
+    stage: Literal['new', 'in_progress', 'closed'] | None = None
     status: Literal['open', 'resolved', 'confirmed', 'false_alarm'] | None = None
 
 
@@ -49,7 +50,7 @@ def build_investigation_tools(settings, telemetry, store, resolver):
         visible = await telemetry.fresh_vehicles(ctx.session, ctx.schema_id)
         identifier = str(args.get('id', ''))
         record = await store.get(ctx.schema_id, identifier, {v.id for v in visible})
-        if record is None:
+        if record is None or not record.id.startswith('api|'):
             return {'status': 'not_found'}
         result = await legacy['get_anomaly'].handler(args, ctx)
         result['notes'] = await repo.notes(ctx.principal, identifier)
@@ -74,7 +75,8 @@ def build_investigation_tools(settings, telemetry, store, resolver):
         if status is not None and status not in STATUSES:
             raise ValueError('Недопустимый статус')
         filters = AnomalyFilter(vehicle_ids=visible, vehicle_id=vehicle_id, kind=args.get('kind'),
-            from_utc=to_utc(from_, ctx.utc_offset_minutes), to_utc=to_utc(to, ctx.utc_offset_minutes), status=status)
+            from_utc=to_utc(from_, ctx.utc_offset_minutes), to_utc=to_utc(to, ctx.utc_offset_minutes), status=status,
+            id_prefix='api|', review_stage=args.get('stage'))
         total, records = await store.query(ctx.schema_id, filters, settings.tool_max_anomalies)
         await resolver.principal(ctx)
         return {'total': total, 'truncated': total > len(records),
@@ -92,7 +94,7 @@ def build_investigation_tools(settings, telemetry, store, resolver):
             principal = await resolver.principal(ctx)
             vehicles = await telemetry.fresh_vehicles(ctx.session, ctx.schema_id)
             record = await store.get(ctx.schema_id, parsed.anomaly_id, {v.id for v in vehicles})
-            if record is None:
+            if record is None or not record.id.startswith('api|'):
                 raise MemoryNotFound()
             # verified_reason требует явного свидетельства пользователя, не статуса CONFIRMED.
             if parsed.status == 'verified_reason' and not re.search(r'доказательство:\s*\S', parsed.note, re.IGNORECASE):

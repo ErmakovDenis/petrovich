@@ -52,8 +52,8 @@ async def check(
     service: Annotated[AnomalyCheckService, Depends(get_check_service)],
     limits: Annotated[Limits, Depends(get_limits)],
 ) -> CheckResponse:
-    """Аномалии машины за период: правила (как BaselineAnomalyDetector) и аналитика predictive_antifraud.
-    Результат не сохраняется (для сохранения — /scan); статус аналитики — в `analytics` и `modelsReady`.
+    """Аномалии машины за период: готовые инциденты Petrovich AI в приоритете, резерв — правила и аналитика.
+    Результат не сохраняется (для сохранения — /scan); доступность источника — в `analytics` и `modelsReady`.
     Одновременных check/scan — FS_SCAN_HTTP_*; очередь полна — 503 + Retry-After."""
     try:
         async with limits.scan.slot():

@@ -1,4 +1,4 @@
-"""Tools ассистента: list_vehicles, get_vehicle_summary (телеметрия) и check_vehicle (правила и аналитика).
+"""Tools ассистента: list_vehicles, get_vehicle_summary (телеметрия) и check_vehicle (чтение инцидентов команды аналитики).
 
 Все числа считает код: модель получает готовые агрегаты по параметрам, а не ряды по точкам, поэтому размер ответа
 зависит от числа параметров, но не от длины периода. «Нет данных» и «0» различаются явно: агрегаты считаются только
@@ -134,8 +134,9 @@ def check_summary(result: CheckResult, max_anomalies: int) -> dict[str, Any]:
         "outcome": outcome,
         "total": len(r.anomalies),
         "rulesAnomalies": r.rules_anomalies,
+        "source": "analytics_api",
         "anomalies": [
-            {"type": _kind(a.id), "title": a.title, "severity": a.severity.value, "eventTime": a.event_time,
+            {"id": a.id, "type": a.parameter_name if a.id.startswith("api|") else _kind(a.id), "title": a.title, "severity": a.severity.value, "eventTime": a.event_time,
              "parameter": a.parameter_caption, "value": a.value, "description": a.description, "source": a.source}
             for a in r.anomalies[:max_anomalies]
         ],
@@ -146,9 +147,9 @@ def check_summary(result: CheckResult, max_anomalies: int) -> dict[str, Any]:
     if not available:
         reasons = "; ".join(s["detail"] for s in analytics.values() if s["detail"])
         summary["message"] = (
-            "Проверка выполнена только по правилам: предиктивная проверка недоступна"
+            "Инциденты получить не удалось: API команды аналитики недоступен"
             + (f" ({reasons})" if reasons else "")
-            + ". Отсутствие аномалий по правилам не означает, что нарушений нет."
+            + ". Это не означает, что нарушений нет. Ассистент не запускает собственные детекторы."
         )
     return summary
 
@@ -196,7 +197,9 @@ def build_fleet_tools(settings: Settings, service: TelemetryService, checks: Ano
 
     async def check_vehicle(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
         vehicle_id, from_, to = await vehicle_and_period(args, ctx)
-        result = await checks.check(ctx.session, ctx.schema_id, vehicle_id, from_, to, ctx.utc_offset_minutes)
+        result = await checks.check(
+            ctx.session, ctx.schema_id, vehicle_id, from_, to, ctx.utc_offset_minutes, feed_only=True,
+        )
         return check_summary(result, settings.tool_max_anomalies)
 
     async def get_vehicle_location(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
@@ -277,12 +280,11 @@ def build_fleet_tools(settings: Settings, service: TelemetryService, checks: Ano
         ),
         Tool(
             name="check_vehicle",
-            description="Проверка машины на аномалии за период: пороговые правила (слив и резкое падение топлива, "
-            "пропадание питания, напряжение, перегрев, давление масла, тормоза) и сервисы аналитики (предиктивная "
-            "аналитика и антифрод). outcome: anomalies_found — аномалии найдены (список в anomalies); "
-            "no_anomalies — правила и аналитика отработали и ничего не нашли; analytics_unavailable — правила ничего "
-            "не нашли, но предиктивная проверка или антифрод недоступны (predictiveCheckAvailable=false, причина в "
-            "analytics) — в этом случае нельзя утверждать, что нарушений нет. Время — местное время пользователя, "
+            description="Получить готовые инциденты машины за период из API команды аналитики. "
+            "Не запускает поиск аномалий, детекторы или изменение данных сервиса аналитики. "
+            "outcome: anomalies_found — события получены; no_anomalies — API вернул пустой результат; "
+            "analytics_unavailable — API недоступен или не настроен, нельзя утверждать, что нарушений нет. "
+            "Время — местное время пользователя, "
             f"по умолчанию последние 24 часа; период не длиннее {max_hours} ч.",
             parameters={
                 "type": "object",

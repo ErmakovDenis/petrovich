@@ -32,6 +32,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import make_url
 
+from .incident_schema import define_incident_tables
+
 metadata = MetaData()
 
 # Личность подтверждается серверным Login, а не заголовком X-User-Name.
@@ -168,6 +170,10 @@ decisions = Table(
     Column("origin", String(16), nullable=False),
     Index("ix_decisions_anomaly", "schema_id", "anomaly_id"),
 )
+
+# Исходные события API отделены от этапов, решений и журнала нашего разбора.
+
+incident_sources, incident_source_versions, incident_workflows, incident_audit = define_incident_tables(metadata)
 
 scan_marks = Table(
     "scan_marks",
