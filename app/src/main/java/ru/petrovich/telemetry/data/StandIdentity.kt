@@ -164,7 +164,7 @@ class StandIdentity(
     override suspend fun personalRequest(serverUrl: String, identity: BoundIdentity, method: String, segments: List<String>,
                                         body: String?, query: Map<String, String>): PersonalHttpResponse {
         if (method !in setOf("GET", "POST", "DELETE") || segments.firstOrNull() != "v2" ||
-            segments.getOrNull(1) !in setOf("chat", "conversations", "emails") ||
+            segments.getOrNull(1) !in setOf("chat", "conversations", "emails", "incidents") ||
             segments.any { !Regex("[A-Za-z0-9_-]+").matches(it) } || query.keys.any { it !in setOf("limit", "offset") } ||
             query.values.any { it.toLongOrNull()?.let { n -> n < 0 } != false }
         ) throw StandException("Некорректный запрос истории")

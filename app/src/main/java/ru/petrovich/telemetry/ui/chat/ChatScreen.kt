@@ -309,6 +309,8 @@ fun ChatScreen(
     var vehicle by remember(vehicleId) { mutableStateOf<ru.petrovich.telemetry.data.Vehicle?>(null) }
     val connected by vm.connected.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
+    var incidents by remember { mutableStateOf(false) }
+    if (incidents && state.serverHistory) IncidentWindow { incidents = false }
     var confirmDelete by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val c = Petrovich.colors
@@ -369,6 +371,9 @@ fun ChatScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
+            if (state.serverHistory) androidx.compose.material3.TextButton(
+                onClick = { incidents = true }, modifier = Modifier.fillMaxWidth(),
+            ) { Text("Инциденты") }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
