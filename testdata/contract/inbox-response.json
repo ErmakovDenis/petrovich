@@ -1,0 +1,11 @@
+{
+  "validity": 7,
+  "latest": 23,
+  "letters": [
+    {
+      "sender": "staff@example.org",
+      "subject": "Проверка машины",
+      "summary": "Прошу ответить до 15 часов."
+    }
+  ]
+}

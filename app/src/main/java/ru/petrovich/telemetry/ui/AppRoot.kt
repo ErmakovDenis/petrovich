@@ -187,6 +187,9 @@ private fun MainNavigation(telemetryVm: TelemetryViewModel, requestedTab: String
         if (requestedTab == MainActivity.TAB_ANOMALIES) {
             openProblems(ProblemsTab.NEW)
             onTabHandled()
+        } else if (requestedTab == MainActivity.TAB_CHAT) {
+            openChat()
+            onTabHandled()
         } else if (requestedTab != null) onTabHandled()
     }
 

@@ -258,6 +258,8 @@ class Settings(BaseSettings):
 
     # Письма (ассистент готовит черновик, пользователь подтверждает в приложении, стенд отправляет). Без адреса
     # SMTP, отправителя или списка получателей письма выключены: tools писем модели не предлагаются.
+    inbox_principal_id: str = ""
+    inbox_schema_id: str = ""
     imap_host: str = ""
     imap_port: int = Field(993, ge=1, le=65535)
     imap_username: str = ""

@@ -65,11 +65,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         // Activity экспортирована (LAUNCHER): принимаем только известные значения, иначе навигация упадёт.
-        intent?.getStringExtra(EXTRA_OPEN_TAB)?.takeIf { it == TAB_ANOMALIES }?.let { pendingTab.value = it }
+        intent?.getStringExtra(EXTRA_OPEN_TAB)?.takeIf { it == TAB_ANOMALIES || it == TAB_CHAT }?.let { pendingTab.value = it }
     }
 
     companion object {
         const val EXTRA_OPEN_TAB = "open_tab"
+        const val TAB_CHAT = "chat"
         const val TAB_ANOMALIES = "anomalies"
     }
 }

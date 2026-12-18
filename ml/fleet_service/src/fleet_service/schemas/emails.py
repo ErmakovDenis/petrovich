@@ -64,3 +64,15 @@ class EmailResult(CamelModel):
     # sent — отправлено; cancelled — отменено.
     status: Literal["sent", "cancelled"]
     sent_at: int | None = None
+
+
+class InboxLetter(CamelModel):
+    sender: str
+    subject: str
+    summary: str
+
+
+class Inbox(CamelModel):
+    validity: int
+    latest: int
+    letters: list[InboxLetter]

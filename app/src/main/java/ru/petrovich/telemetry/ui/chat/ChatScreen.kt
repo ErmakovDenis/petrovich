@@ -169,11 +169,19 @@ class ChatViewModel(
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _state.value.agentTyping) return
         val current = epoch
-        val forAgent = withVehicleFocus(trimmed)
-        _state.update { it.copy(messages = it.messages + ChatMessage(author = Author.USER, text = forAgent), agentTyping = true) }
+        val local = ru.petrovich.telemetry.chat.isMailCommand(trimmed)
+        val forAgent = if (local) trimmed else withVehicleFocus(trimmed)
+        _state.update { it.copy(messages = it.messages + ChatMessage(author = Author.USER, text = forAgent, localOnly = local), agentTyping = true) }
         requestJob = viewModelScope.launch {
             try {
-                runCatchingCancellable { agent.reply(_state.value.messages, contextAnomalyId) }.fold(
+                if (local) {
+                    val answer = runCatchingCancellable { ServiceLocator.mailCommands.reply(trimmed) }
+                        .getOrElse { "Не удалось выполнить команду. Проверьте подключение и настройки профиля." }
+                    if (epoch == current) _state.update { it.copy(messages = it.messages +
+                        ChatMessage(author = Author.AGENT, text = answer, localOnly = true)) }
+                    return@launch
+                }
+                runCatchingCancellable { agent.reply(_state.value.messages.filterNot { it.localOnly }, contextAnomalyId) }.fold(
                     onSuccess = { reply ->
                         val restored = runCatchingCancellable { restore(current) }.getOrDefault(false)
                         if (!restored && epoch == current) _state.update { it.copy(messages = it.messages +

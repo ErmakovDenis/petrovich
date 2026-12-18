@@ -36,6 +36,8 @@ from ..schemas.conversations import (
 )
 from ..schemas.emails import EmailContacts, EmailResult, EmailRecipientView
 from ..mail.service import EmailRefused
+from ..mail.inbox import read_inbox
+from ..schemas.emails import Inbox
 from ..memory.repository import MemoryConflict, MemoryNotFound
 from .chat import RESERVE_NOTICE
 from .deps import _bearer, _unauthorized, require_bot
@@ -597,4 +599,27 @@ async def incidents(request: Request, response: Response, user: User):
             step="done" if case.report else "security" if case.analysis else "analyst",
             report=case.report, letters=json.loads(case.letters), error=case.error,
         ))
+    return result
+
+
+@router.get("/emails/inbox", response_model=Inbox)
+async def inbox(request: Request, response: Response, user: User, limit: int = Query(5, ge=0, le=5)):
+    """При limit=0 проверяем поступление писем без загрузки содержимого."""
+    no_cache(response)
+    settings = request.app.state.settings
+    if not (settings.inbox_principal_id and settings.inbox_schema_id
+            and user.principal.principal_id == settings.inbox_principal_id
+            and user.principal.tenant_id == settings.inbox_schema_id
+            and settings.imap_host and settings.imap_username and settings.imap_password
+            and settings.imap_password.get_secret_value()):
+        raise HTTPException(404, "Входящая почта не подключена для этого профиля")
+    request.app.state.limits.chat_rate.take("inbox:" + user.principal.principal_id)
+    try:
+        result = await asyncio.to_thread(read_inbox, settings, limit)
+    except Exception:
+        raise HTTPException(502, "Не удалось проверить входящую почту") from None
+    try:
+        await user.check()
+    except (IdentityRejected, SchemaForbidden) as error:
+        raise translate(error) from None
     return result
