@@ -27,6 +27,7 @@ keystore.properties
 /CODEX.md
 /.codex/
 /.agents/
+.env.dev
 
 # Локальные артефакты приёмки P0 (снимки тестового эмулятора)
 /ml/docs/artifacts/p0/

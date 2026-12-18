@@ -66,6 +66,7 @@ data class ChatMessage(
     val draftState: DraftState = DraftState.PENDING,
     /** Почему письмо со стенда не отправлено (отказ стенда или ошибка SMTP). */
     val draftError: String? = null,
+    val localOnly: Boolean = false,
 )
 
 data class ChatReply(

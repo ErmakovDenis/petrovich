@@ -169,11 +169,19 @@ class ChatViewModel(
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _state.value.agentTyping) return
         val current = epoch
-        val forAgent = withVehicleFocus(trimmed)
-        _state.update { it.copy(messages = it.messages + ChatMessage(author = Author.USER, text = forAgent), agentTyping = true) }
+        val local = ru.petrovich.telemetry.chat.isMailCommand(trimmed)
+        val forAgent = if (local) trimmed else withVehicleFocus(trimmed)
+        _state.update { it.copy(messages = it.messages + ChatMessage(author = Author.USER, text = forAgent, localOnly = local), agentTyping = true) }
         requestJob = viewModelScope.launch {
             try {
-                runCatchingCancellable { agent.reply(_state.value.messages, contextAnomalyId) }.fold(
+                if (local) {
+                    val answer = runCatchingCancellable { ServiceLocator.mailCommands.reply(trimmed) }
+                        .getOrElse { "Не удалось выполнить команду. Проверьте подключение и настройки профиля." }
+                    if (epoch == current) _state.update { it.copy(messages = it.messages +
+                        ChatMessage(author = Author.AGENT, text = answer, localOnly = true)) }
+                    return@launch
+                }
+                runCatchingCancellable { agent.reply(_state.value.messages.filterNot { it.localOnly }, contextAnomalyId) }.fold(
                     onSuccess = { reply ->
                         val restored = runCatchingCancellable { restore(current) }.getOrDefault(false)
                         if (!restored && epoch == current) _state.update { it.copy(messages = it.messages +
@@ -309,6 +317,8 @@ fun ChatScreen(
     var vehicle by remember(vehicleId) { mutableStateOf<ru.petrovich.telemetry.data.Vehicle?>(null) }
     val connected by vm.connected.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
+    var incidents by remember { mutableStateOf(false) }
+    if (incidents && state.serverHistory) IncidentWindow { incidents = false }
     var confirmDelete by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val c = Petrovich.colors
@@ -369,6 +379,9 @@ fun ChatScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
+            if (state.serverHistory) androidx.compose.material3.TextButton(
+                onClick = { incidents = true }, modifier = Modifier.fillMaxWidth(),
+            ) { Text("Инциденты") }
             LazyColumn(
                 state = listState,
                 modifier = Modifier

@@ -36,6 +36,29 @@ from .incident_schema import define_incident_tables
 
 metadata = MetaData()
 
+mail_cases = Table(
+    "mail_cases", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("schema_id", String(64), nullable=False),
+    Column("owner", String(100), nullable=False),
+    Column("anomaly_id", String(512), nullable=False),
+    Column("vehicle_id", String(128), nullable=False),
+    Column("subject", Text, nullable=False),
+    Column("question", Text, nullable=False),
+    Column("security_id", String(128), nullable=False),
+    Column("security_email", Text, nullable=False),
+    Column("letters", Text, nullable=False),
+    Column("review_version", BigInteger, nullable=False),
+    Column("stage", String(32), nullable=False),
+    Column("draft_id", String(64), unique=True),
+    Column("message_id", Text),
+    Column("sender", Text),
+    Column("analysis", Text),
+    Column("report", Text),
+    Column("error", Text),
+    Column("created_at", BigInteger, nullable=False),
+)
+
 # Личность подтверждается серверным Login, а не заголовком X-User-Name.
 principals = Table(
     "principals", metadata,

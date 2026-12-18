@@ -217,6 +217,8 @@ object ServiceLocator {
         )
     }
 
+    internal val mailCommands by lazy { ru.petrovich.telemetry.chat.MailCommands(settings, assistantIdentity) }
+
     val durableChatAgent by lazy {
         DurableChatAgent(
             scope = { assistantIdentity.ensureConnected(); assistantIdentity.conversationScope() }, load = { assistantIdentity.loadConversation() },

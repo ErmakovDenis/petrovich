@@ -1,5 +1,5 @@
-"""Письма: черновик готовит ассистент (tool draft_email), отправляет стенд — только по подтверждению пользователя
-в приложении (`POST /v1/emails/{id}/confirm`). Вызова, которым модель могла бы отправить письмо, нет.
+"""Обычные письма отправляются по подтверждению пользователя
+в приложении (`POST /v1/emails/{id}/confirm`). Для явно запрошенного расследования два запроса отправляет фоновый обработчик.
 
 - Получатели — из файла и сохранённых контактов пользователя, по id; модель не задаёт адреса.
 - Черновик живёт FS_EMAIL_DRAFT_TTL_MINUTES и принадлежит создавшему его пользователю (схема и логин); id
@@ -13,6 +13,7 @@
 """
 
 import hashlib
+import json
 import logging
 import secrets
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from sqlalchemy import Connection, and_, delete, func, insert, or_, select, upda
 
 from ..background.access import now_ms, user_key
 from ..config import Settings
+from ..store.db import mail_cases as Cases
 from ..store.db import email_drafts as E
 from ..store.db import email_log as L
 from ..store.db import email_contacts as C
@@ -145,7 +147,10 @@ class EmailService:
         )
 
         def work(conn: Connection) -> None:
-            conn.execute(delete(E).where(E.c.expires_at < now - _DRAFT_KEEP_MS))
+            conn.execute(delete(E).where(
+                E.c.expires_at < now - _DRAFT_KEEP_MS,
+                ~select(Cases.c.id).where(Cases.c.draft_id == E.c.id).exists(),
+            ))
             conn.execute(insert(E).values(
                 id=draft.id, schema_id=schema_id, user_key=user_key(name, ""), user_name=name,
                 recipient_ids=",".join(r.id for r in recipients), recipients_hash=_fingerprint(recipients),
@@ -158,15 +163,22 @@ class EmailService:
         log.info("письма: схема %s, черновик %s…, получателей %d", schema_id, draft.id[:6], len(recipients))
         return draft
 
-    # --- подтверждение и отмена (только из приложения) ---
+    # --- отправка и отмена ---
 
-    async def confirm(self, draft_id: str, schema_id: str, user_name: str | None) -> Draft:
-        """Отправить черновик по подтверждению пользователя. Отказ — EmailRefused с причиной, записан в журнал."""
+    async def confirm(self, draft_id: str, schema_id: str, user_name: str | None, *, case_id: str | None = None) -> Draft:
+        """Отправка из приложения или по уже принятому поручению на расследование."""
         draft = await self._owned(draft_id, schema_id, user_name)
         names = _names(draft.recipients)
         if draft.status != "draft":
             raise await self._refuse(draft, "repeat", 409, _status_text(draft.status))
-        if self.clock() >= draft.expires_at:
+        if case_id is not None:
+            queued = await self._run(lambda conn: conn.scalar(select(Cases.c.id).where(
+                Cases.c.id == case_id, Cases.c.draft_id == draft.id, Cases.c.stage == "draft",
+                Cases.c.schema_id == schema_id, Cases.c.owner == user_name,
+            )))
+            if not queued:
+                raise EmailRefused(409, "Запрос по инциденту уже обработан")
+        elif self.clock() >= draft.expires_at:
             raise await self._refuse(draft, "expired", 410,
                                      "Срок черновика истёк — попросите ассистента подготовить письмо заново")
         # Получатель мог быть удалён или сменить адрес после подготовки: пользователь видел прежние адреса.
@@ -193,8 +205,10 @@ class EmailService:
         if outcome is not None:
             raise await self._refuse(draft, "limit", 429, outcome)
         footer = f"\n\n—\nПодготовлено ассистентом «Петрович» по запросу пользователя {draft.user_name}."
+        if case_id is not None:
+            footer = "\n\n—\nПодготовлено ассистентом «Петрович»."
         try:
-            await self._sender.send([r.email for r in current if r], draft.subject, draft.body + footer)
+            message_id = await self._sender.send([r.email for r in current if r], draft.subject, draft.body + footer)
         except SendFailed as e:
             status = "failed" if e.partial else "draft"
             await self._set_status(draft.id, status)
@@ -206,8 +220,23 @@ class EmailService:
             await self._set_status(draft.id, "draft")
             raise
         sent_at = self.clock()
-        await self._run(lambda conn: conn.execute(
-            update(E).where(E.c.id == draft.id).values(status="sent", sent_at=sent_at)), write=True)
+
+        def sent(conn: Connection) -> None:
+            conn.execute(update(E).where(E.c.id == draft.id).values(status="sent", sent_at=sent_at))
+            case = conn.execute(select(Cases).where(Cases.c.draft_id == draft.id)).first()
+            if case is None:
+                return
+            if not case.analysis:
+                from .cases import begin_review
+                begin_review(conn, case, sent_at)
+            letters = json.loads(case.letters)
+            letters.append(dict(title="Запрос службе безопасности" if case.analysis else "Запрос аналитику",
+                                body=draft.body + footer, at=sent_at))
+            conn.execute(update(Cases).where(Cases.c.draft_id == draft.id).values(
+                letters=json.dumps(letters, ensure_ascii=False),
+                stage="waiting", message_id=message_id, sender=draft.recipients[0].email, error=None))
+
+        await self._run(sent, write=True)
         await self._journal(schema_id, draft.user_name, draft.id, names, draft.subject, "sent")
         log.info("письма: схема %s, черновик %s… отправлен, получателей %d", schema_id, draft.id[:6], len(current))
         return Draft(**{**draft.__dict__, "status": "sent", "sent_at": sent_at})

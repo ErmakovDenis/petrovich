@@ -213,7 +213,14 @@ private val serverChatHistoryKey = booleanPreferencesKey("server_chat_history")
 internal fun Preferences.serverChatHistoryEnabled(): Boolean = this[serverChatHistoryKey] ?: true
 
 class SettingsRepository(private val context: Context) {
+    internal suspend fun inboxCursor(): String? = context.dataStore.data.first()[Keys.inboxCursor]
+
+    internal suspend fun saveInboxCursor(value: String) {
+        context.dataStore.edit { it[Keys.inboxCursor] = value }
+    }
+
     private object Keys {
+        val inboxCursor = stringPreferencesKey("inbox_cursor")
         val demo = booleanPreferencesKey("demo_mode")
         val user = stringPreferencesKey("user_name")
         // TODO: для продакшена хранить пароль/токен в зашифрованном виде (Android Keystore).

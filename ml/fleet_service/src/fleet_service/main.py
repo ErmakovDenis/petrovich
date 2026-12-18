@@ -56,6 +56,7 @@ from .memory.preferences import PreferenceService
 from .memory.resolver import VehicleResolver
 from .mail.recipients import Recipients
 from .mail.sender import SmtpSender
+from .mail.cases import MailCases, case_tool
 from .mail.service import EmailService
 from .petrovich_ai import PetrovichAiClient
 from .rules.check import AnomalyCheckService
@@ -92,6 +93,8 @@ def build_tools(
         tools += build_investigation_tools(settings, telemetry, store, resolver)
     if emails is not None:
         tools += build_mail_tools(settings, emails)
+        if settings.investigation_mail_configured:
+            tools.append(case_tool(settings, emails, store, telemetry))
     for tool in tools:
         registry.register(tool)
     return registry
@@ -196,6 +199,12 @@ def create_app(
             tools if tools is not None else build_tools(settings, telemetry, checks, store, emails),
             settings.agent_max_iterations,
         )
+        cases_task = None
+        app.state.mail_cases = None
+        if emails and settings.investigation_mail_configured:
+            app.state.mail_cases = MailCases(settings, emails, store, model)
+            if background_loop:
+                cases_task = asyncio.create_task(app.state.mail_cases.run_forever(), name="mail-cases")
         extraction_task = None
         app.state.memory_worker = ExtractionWorker(ExtractionRepository(store), model)
         if settings.memory_extraction_enabled and background_loop:
@@ -208,6 +217,10 @@ def create_app(
         try:
             yield
         finally:
+            if cases_task is not None:
+                cases_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await cases_task
             if extraction_task is not None:
                 extraction_task.cancel()
                 with suppress(asyncio.CancelledError):

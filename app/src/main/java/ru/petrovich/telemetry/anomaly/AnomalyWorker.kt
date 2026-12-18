@@ -24,6 +24,11 @@ class AnomalyWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val s = ServiceLocator.settings.current()
         // Пока не выбран источник данных (первый запуск), проверять нечего.
         if (!s.onboarded) return@runCatchingCancellable
+        if (s.chatHistoryOnServer && s.identityCiphertext.isNotBlank() && s.shouldSendAppPush() &&
+            !s.isQuietAt(java.time.LocalTime.now()) && ServiceLocator.notifier.canNotify()
+        ) {
+            runCatchingCancellable { ServiceLocator.mailCommands.check(ServiceLocator.notifier::notifyMail) }
+        }
         if (s.backgroundOnServer) {
             ServiceLocator.anomalyScanner.poll()
         } else {

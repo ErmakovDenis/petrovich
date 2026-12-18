@@ -31,10 +31,13 @@ from ..schemas.conversations import (
     DurableChatRequest,
     DurableChatResponse,
     DurableDraft,
+    IncidentCase,
     MessageView,
 )
 from ..schemas.emails import EmailContacts, EmailResult, EmailRecipientView
 from ..mail.service import EmailRefused
+from ..mail.inbox import read_inbox
+from ..schemas.emails import Inbox
 from ..memory.repository import MemoryConflict, MemoryNotFound
 from .chat import RESERVE_NOTICE
 from .deps import _bearer, _unauthorized, require_bot
@@ -308,6 +311,8 @@ async def chat(body: DurableChatRequest, request: Request, response: Response, u
                     features |= {PREFERENCES}
                 if body.allow_email and settings.email_configured:
                     features |= {EMAIL}
+                    if state.mail_cases and user.channel == "android":
+                        features |= {"mail_cases"}
                 calls = await repo.calls(user.principal, turn["id"])
                 journal = TurnJournal(repo, user, turn, telemetry)
                 ctx = ToolContext(
@@ -568,3 +573,53 @@ async def review_memory(identifier: str, action: str, request: Request, user: Us
         return await ExtractionRepository(request.app.state.store).review(user.principal, identifier, action == 'accept', validate)
     except (MemoryNotFound, MemoryConflict, IdentityRejected) as error:
         raise translate(error) from None
+
+
+async def owned_cases(request, user):
+    from sqlalchemy import select
+    from ..store.db import mail_cases as C
+
+    state = request.app.state
+    if not state.mail_cases:
+        raise HTTPException(503, "Почта расследований не настроена")
+    visible = {v.id for v in await state.telemetry_service.fresh_vehicles(user.session, user.principal.tenant_id)}
+    return await state.store.run(lambda conn: conn.execute(select(C).where(
+        C.c.schema_id == user.principal.tenant_id, C.c.owner == user.mail_owner,
+        C.c.vehicle_id.in_(visible),
+    ).order_by(C.c.created_at.desc())).all())
+
+
+@router.get("/incidents", response_model=list[IncidentCase])
+async def incidents(request: Request, response: Response, user: User):
+    response.headers["Cache-Control"] = "no-store"
+    result = []
+    for case in await owned_cases(request, user):
+        result.append(IncidentCase(
+            id=case.id, anomaly_id=case.anomaly_id, subject=case.subject, stage=case.stage,
+            step="done" if case.report else "security" if case.analysis else "analyst",
+            report=case.report, letters=json.loads(case.letters), error=case.error,
+        ))
+    return result
+
+
+@router.get("/emails/inbox", response_model=Inbox)
+async def inbox(request: Request, response: Response, user: User, limit: int = Query(5, ge=0, le=5)):
+    """При limit=0 проверяем поступление писем без загрузки содержимого."""
+    no_cache(response)
+    settings = request.app.state.settings
+    if not (settings.inbox_principal_id and settings.inbox_schema_id
+            and user.principal.principal_id == settings.inbox_principal_id
+            and user.principal.tenant_id == settings.inbox_schema_id
+            and settings.imap_host and settings.imap_username and settings.imap_password
+            and settings.imap_password.get_secret_value()):
+        raise HTTPException(404, "Входящая почта не подключена для этого профиля")
+    request.app.state.limits.chat_rate.take("inbox:" + user.principal.principal_id)
+    try:
+        result = await asyncio.to_thread(read_inbox, settings, limit)
+    except Exception:
+        raise HTTPException(502, "Не удалось проверить входящую почту") from None
+    try:
+        await user.check()
+    except (IdentityRejected, SchemaForbidden) as error:
+        raise translate(error) from None
+    return result

@@ -1,0 +1,12 @@
+[
+  {
+    "id": "case-1",
+    "anomalyId": "event-1",
+    "subject": "Проверка события",
+    "stage": "done",
+    "step": "done",
+    "report": "Проверка завершена",
+    "letters": [{"title": "Ответ аналитика", "body": "Событие подтверждаю", "at": 1700000000000}],
+    "error": null
+  }
+]

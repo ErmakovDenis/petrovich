@@ -16,6 +16,16 @@ import ru.petrovich.telemetry.data.api.ApiFactory
 import java.io.File
 
 class StandIdentityTest {
+    @Test fun incidentsUsePersonalApi() = runTest {
+        server.enqueue(MockResponse().setBody(fixture("incidents-response.json")))
+        val response = client().personalRequest(server.url("/").toString(), identity(), "GET", listOf("v2", "incidents"), null, emptyMap())
+        assertEquals("/v2/incidents", server.takeRequest().path)
+        val items = ApiFactory.json.decodeFromString<List<ru.petrovich.telemetry.ui.chat.IncidentCase>>(response.body)
+        assertEquals("Событие подтверждаю", items.single().letters.single().body)
+        assertEquals("Отчёт готов", items.single().label)
+        assertEquals("Проверка завершена", items.single().report)
+    }
+
     private lateinit var server: MockWebServer
     @Before fun start() { server = MockWebServer().apply { start() } }
     @After fun stop() = server.shutdown()
