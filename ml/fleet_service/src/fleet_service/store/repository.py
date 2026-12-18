@@ -493,22 +493,28 @@ class AnomalyRepository:
             old = Record.of(row)
             if only_if_open and old.resolution is not None:
                 return old, False
-            value = resolution.value if resolution is not None else None
-            changes = {
-                "resolution": value, "false_alarm_reason": reason,
-                "resolved_by": user_name if value is not None else None,
-                "resolved_at": at if value is not None else None,
-            }
-            conn.execute(update(A).where(A.c.schema_id == schema_id, A.c.id == anomaly_id).values(**changes))
-            decision_id = conn.execute(insert(D).values(
-                schema_id=schema_id, anomaly_id=anomaly_id, resolution=value, reason=reason,
-                user_name=user_name, decided_at=at, origin=origin,
-            )).inserted_primary_key[0]
-            from .incidents import record_resolution
-            record_resolution(conn, old, value, reason, user_name, origin, decision_id, at)
-            return replace(old, **changes), True
+            return self.apply_resolution(conn, old, resolution, reason, user_name, origin, at), True
 
         return await self.run(work, write=True)
+
+    @staticmethod
+    def apply_resolution(conn, old, resolution, reason, user_name, origin, at, *, stage=None):
+        """Записывает решение и журнал в транзакции вызывающего кода."""
+        schema_id, anomaly_id = old.schema_id, old.id
+        value = resolution.value if resolution is not None else None
+        changes = {
+            "resolution": value, "false_alarm_reason": reason if resolution is Resolution.FALSE_ALARM else None,
+            "resolved_by": user_name if value is not None else None,
+            "resolved_at": at if value is not None else None,
+        }
+        conn.execute(update(A).where(A.c.schema_id == schema_id, A.c.id == anomaly_id).values(**changes))
+        decision_id = conn.execute(insert(D).values(
+            schema_id=schema_id, anomaly_id=anomaly_id, resolution=value, reason=reason,
+            user_name=user_name, decided_at=at, origin=origin,
+        )).inserted_primary_key[0]
+        from .incidents import record_resolution
+        record_resolution(conn, old, value, reason, user_name, origin, decision_id, at, stage=stage)
+        return replace(old, **changes)
 
     async def archive_open(
         self,

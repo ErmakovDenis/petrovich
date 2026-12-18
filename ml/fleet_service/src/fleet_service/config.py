@@ -258,6 +258,11 @@ class Settings(BaseSettings):
 
     # Письма (ассистент готовит черновик, пользователь подтверждает в приложении, стенд отправляет). Без адреса
     # SMTP, отправителя или списка получателей письма выключены: tools писем модели не предлагаются.
+    imap_host: str = ""
+    imap_port: int = Field(993, ge=1, le=65535)
+    imap_username: str = ""
+    imap_password: SecretStr | None = None
+    imap_poll_seconds: int = Field(60, ge=10)
     smtp_host: str = ""
     smtp_port: int = Field(587, ge=1, le=65535)
     # starttls — STARTTLS после подключения (порт 587), ssl — TLS сразу (465), none — без шифрования (только локально).
@@ -346,6 +351,11 @@ class Settings(BaseSettings):
     def email_configured(self) -> bool:
         """Письма включены: заданы SMTP, отправитель и файл получателей."""
         return bool(self.smtp_host and self.smtp_from and self.email_recipients_path)
+
+    @property
+    def investigation_mail_configured(self) -> bool:
+        return bool(self.email_configured and self.imap_host and self.imap_username
+                    and self.imap_password and self.imap_password.get_secret_value())
 
     @property
     def background_configured(self) -> bool:

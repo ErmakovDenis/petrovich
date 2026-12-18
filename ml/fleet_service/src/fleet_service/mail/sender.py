@@ -40,7 +40,7 @@ class SmtpSender:
         msg.set_content(body)
         return msg
 
-    async def send(self, to: list[str], subject: str, body: str) -> None:
+    async def send(self, to: list[str], subject: str, body: str) -> str:
         msg = self.build(to, subject, body)
         stage = {"data": False, "done": False}
         try:
@@ -51,6 +51,7 @@ class SmtpSender:
             failure = self._failure(e, stage)
             if failure is not None:
                 raise failure from None
+        return str(msg["Message-ID"])
 
     @staticmethod
     def _failure(e: Exception, stage: dict) -> SendFailed | None:

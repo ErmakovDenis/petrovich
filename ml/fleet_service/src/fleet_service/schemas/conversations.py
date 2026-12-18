@@ -50,6 +50,23 @@ class DurableDraft(EmailDraftView):
     sent_at: int | None = None
 
 
+class IncidentLetter(CamelModel):
+    title: str
+    body: str
+    at: int
+
+
+class IncidentCase(CamelModel):
+    id: str
+    anomaly_id: str
+    subject: str
+    stage: str
+    step: Literal["analyst", "security", "done"]
+    report: str | None = None
+    letters: list[IncidentLetter]
+    error: str | None = None
+
+
 class DurableChatResponse(CamelModel):
     conversation_id: str
     client_message_id: str
